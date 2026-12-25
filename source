@@ -1481,7 +1481,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				BindConfig.Flag = BindConfig.Flag or nil
 				BindConfig.Save = BindConfig.Save or false
 
-				local Bind = {Value, Binding = false, Type = "Bind", Save = BindConfig.Save}
+				local Bind = {Binding = false, Type = "Bind", Save = BindConfig.Save}
 				local Holding = false
 				local Sia = SiaElement("keybind", BindConfig.Name, SiaTab, SiaSection)
 
@@ -1523,17 +1523,19 @@ function OrionLib:MakeWindow(WindowConfig)
 					TweenService:Create(BindBox, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, BindBox.Value.TextBounds.X + 16, 0, 24)}):Play()
 				end)
 
-				AddConnection(Click.InputEnded, function(Input)
-					if Input.UserInputType == Enum.UserInputType.MouseButton1 then
-						if Bind.Binding then return end
-						Bind.Binding = true
-						BindBox.Value.Text = ""
-					end
+				AddConnection(Click.MouseButton1Click, function()
+					if Bind.Binding then return end
+					Bind.Binding = true
+					BindBox.Value.Text = ""
 				end)
+
+				local function IsBound(Input)
+					return Bind.Value ~= "Unknown" and (Input.KeyCode.Name == Bind.Value or Input.UserInputType.Name == Bind.Value)
+				end
 
 				AddConnection(UserInputService.InputBegan, function(Input)
 					if UserInputService:GetFocusedTextBox() then return end
-					if (Input.KeyCode.Name == Bind.Value or Input.UserInputType.Name == Bind.Value) and not Bind.Binding then
+					if IsBound(Input) and not Bind.Binding then
 						SiaUsed(Sia, "press")
 						if BindConfig.Hold then
 							Holding = true
@@ -1561,7 +1563,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end)
 
 				AddConnection(UserInputService.InputEnded, function(Input)
-					if Input.KeyCode.Name == Bind.Value or Input.UserInputType.Name == Bind.Value then
+					if IsBound(Input) then
 						if BindConfig.Hold and Holding then
 							Holding = false
 							SiaCallback(Sia, BindConfig.Callback, Holding)
