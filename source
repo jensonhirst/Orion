@@ -4,7 +4,6 @@ local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local LocalPlayer = game:GetService("Players").LocalPlayer
-local Mouse = LocalPlayer:GetMouse()
 local HttpService = game:GetService("HttpService")
 
 local OrionLib = {
@@ -1631,13 +1630,13 @@ function OrionLib:MakeWindow(WindowConfig)
 				ColorpickerConfig.Flag = ColorpickerConfig.Flag or nil
 				ColorpickerConfig.Save = ColorpickerConfig.Save or false
 
-				local ColorH, ColorS, ColorV = 1, 1, 1
+				local ColorH, ColorS, ColorV = Color3.toHSV(ColorpickerConfig.Default)
 				local Sia = SiaElement("colorpicker", ColorpickerConfig.Name, SiaTab, SiaSection)
 				local Colorpicker = {Value = ColorpickerConfig.Default, Toggled = false, Type = "Colorpicker", Save = ColorpickerConfig.Save}
 
 				local ColorSelection = Create("ImageLabel", {
 					Size = UDim2.new(0, 18, 0, 18),
-					Position = UDim2.new(select(3, Color3.toHSV(Colorpicker.Value))),
+					Position = UDim2.new(ColorS, 0, 1 - ColorV, 0),
 					ScaleType = Enum.ScaleType.Fit,
 					AnchorPoint = Vector2.new(0.5, 0.5),
 					BackgroundTransparency = 1,
@@ -1646,7 +1645,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				local HueSelection = Create("ImageLabel", {
 					Size = UDim2.new(0, 18, 0, 18),
-					Position = UDim2.new(0.5, 0, 1 - select(1, Color3.toHSV(Colorpicker.Value))),
+					Position = UDim2.new(0.5, 0, 1 - ColorH, 0),
 					ScaleType = Enum.ScaleType.Fit,
 					AnchorPoint = Vector2.new(0.5, 0.5),
 					BackgroundTransparency = 1,
@@ -1739,67 +1738,42 @@ function OrionLib:MakeWindow(WindowConfig)
 				local function UpdateColorPicker()
 					ColorpickerBox.BackgroundColor3 = Color3.fromHSV(ColorH, ColorS, ColorV)
 					Color.BackgroundColor3 = Color3.fromHSV(ColorH, 1, 1)
-					Colorpicker:Set(ColorpickerBox.BackgroundColor3)
-					SiaCallback(Sia, ColorpickerConfig.Callback, ColorpickerBox.BackgroundColor3)
+					Colorpicker.Value = ColorpickerBox.BackgroundColor3
 					SaveCfg(game.GameId)
+					SiaCallback(Sia, ColorpickerConfig.Callback, ColorpickerBox.BackgroundColor3)
 				end
 
-				ColorH = 1 - (math.clamp(HueSelection.AbsolutePosition.Y - Hue.AbsolutePosition.Y, 0, Hue.AbsoluteSize.Y) / Hue.AbsoluteSize.Y)
-				ColorS = (math.clamp(ColorSelection.AbsolutePosition.X - Color.AbsolutePosition.X, 0, Color.AbsoluteSize.X) / Color.AbsoluteSize.X)
-				ColorV = 1 - (math.clamp(ColorSelection.AbsolutePosition.Y - Color.AbsolutePosition.Y, 0, Color.AbsoluteSize.Y) / Color.AbsoluteSize.Y)
+				local function PickColor(Input)
+					Container.ScrollingEnabled = false
+					local ColorX = (math.clamp(Input.Position.X - Color.AbsolutePosition.X, 0, Color.AbsoluteSize.X) / Color.AbsoluteSize.X)
+					local ColorY = (math.clamp(Input.Position.Y - Color.AbsolutePosition.Y, 0, Color.AbsoluteSize.Y) / Color.AbsoluteSize.Y)
+					ColorSelection.Position = UDim2.new(ColorX, 0, ColorY, 0)
+					ColorS = ColorX
+					ColorV = 1 - ColorY
+					UpdateColorPicker()
+				end
 
-				AddConnection(Color.InputBegan, function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
-						if ColorInput then
-							ColorInput:Disconnect()
-						end
-						ColorInput = AddConnection(RunService.RenderStepped, function()
-							local ColorX = (math.clamp(Mouse.X - Color.AbsolutePosition.X, 0, Color.AbsoluteSize.X) / Color.AbsoluteSize.X)
-							local ColorY = (math.clamp(Mouse.Y - Color.AbsolutePosition.Y, 0, Color.AbsoluteSize.Y) / Color.AbsoluteSize.Y)
-							ColorSelection.Position = UDim2.new(ColorX, 0, ColorY, 0)
-							ColorS = ColorX
-							ColorV = 1 - ColorY
-							UpdateColorPicker()
-						end)
-					end
-				end)
+				local function PickHue(Input)
+					Container.ScrollingEnabled = false
+					local HueY = (math.clamp(Input.Position.Y - Hue.AbsolutePosition.Y, 0, Hue.AbsoluteSize.Y) / Hue.AbsoluteSize.Y)
+					HueSelection.Position = UDim2.new(0.5, 0, HueY, 0)
+					ColorH = 1 - HueY
+					UpdateColorPicker()
+				end
 
-				AddConnection(Color.InputEnded, function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
-						if ColorInput then
-							ColorInput:Disconnect()
-						end
-						SiaUsed(Sia, "set")
-					end
-				end)
+				local function StopPicking()
+					SiaUsed(Sia, "set")
+					Container.ScrollingEnabled = true
+				end
 
-				AddConnection(Hue.InputBegan, function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
-						if HueInput then
-							HueInput:Disconnect()
-						end;
-
-						HueInput = AddConnection(RunService.RenderStepped, function()
-							local HueY = (math.clamp(Mouse.Y - Hue.AbsolutePosition.Y, 0, Hue.AbsoluteSize.Y) / Hue.AbsoluteSize.Y)
-
-							HueSelection.Position = UDim2.new(0.5, 0, HueY, 0)
-							ColorH = 1 - HueY
-
-							UpdateColorPicker()
-						end)
-					end
-				end)
-
-				AddConnection(Hue.InputEnded, function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 then
-						if HueInput then
-							HueInput:Disconnect()
-						end
-						SiaUsed(Sia, "set")
-					end
-				end)
+				AddDragInput(Color, PickColor, PickColor, StopPicking)
+				AddDragInput(Hue, PickHue, PickHue, StopPicking)
 
 				function Colorpicker:Set(Value)
+					ColorH, ColorS, ColorV = Color3.toHSV(Value)
+					ColorSelection.Position = UDim2.new(ColorS, 0, 1 - ColorV, 0)
+					HueSelection.Position = UDim2.new(0.5, 0, 1 - ColorH, 0)
+					Color.BackgroundColor3 = Color3.fromHSV(ColorH, 1, 1)
 					Colorpicker.Value = Value
 					ColorpickerBox.BackgroundColor3 = Colorpicker.Value
 					SiaCallback(Sia, ColorpickerConfig.Callback, Colorpicker.Value)
