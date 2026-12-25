@@ -354,7 +354,7 @@ local function LoadCfg(Config)
 	end)
 end
 
-local function SaveCfg(Name)
+local function WriteCfg(Name)
 	local Data = {}
 	for i,v in pairs(OrionLib.Flags) do
 		if v.Save then
@@ -366,6 +366,22 @@ local function SaveCfg(Name)
 		end	
 	end
 	writefile(OrionLib.Folder .. "/" .. Name .. ".txt", tostring(HttpService:JSONEncode(Data)))
+end
+
+-- Call it before running a callback, since a callback may never return. The values are read when the file is written.
+local SavePending = false
+local function SaveCfg(Name)
+	if not OrionLib.SaveCfg or SavePending then
+		return
+	end
+	SavePending = true
+	task.delay(0.3, function()
+		SavePending = false
+		local Success, Response = pcall(WriteCfg, Name)
+		if not Success then
+			warn("Orion Library - Failed to save the config. Error: " .. tostring(Response))
+		end
+	end)
 end
 
 local WhitelistedMouse = {Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2,Enum.UserInputType.MouseButton3}
@@ -615,9 +631,11 @@ function OrionLib:MakeWindow(WindowConfig)
 	SiaStart(WindowConfig.Name)
 
 	if WindowConfig.SaveConfig then
-		if not isfolder(WindowConfig.ConfigFolder) then
-			makefolder(WindowConfig.ConfigFolder)
-		end	
+		pcall(function()
+			if not isfolder(WindowConfig.ConfigFolder) then
+				makefolder(WindowConfig.ConfigFolder)
+			end	
+		end)
 	end
 
 	local TabHolder = AddThemeObject(SetChildren(SetProps(MakeElement("ScrollFrame", Color3.fromRGB(255, 255, 255), 4), {
@@ -1337,8 +1355,8 @@ function OrionLib:MakeWindow(WindowConfig)
 
 						AddConnection(OptionBtn.MouseButton1Click, function()
 							SiaUsed(Sia, "pick", ((table.find(Dropdown.Options, Option) or 1) - 1) / math.max(#Dropdown.Options - 1, 1))
-							Dropdown:Set(Option)
 							SaveCfg(game.GameId)
+							Dropdown:Set(Option)
 						end)
 
 						Dropdown.Buttons[Option] = OptionBtn
