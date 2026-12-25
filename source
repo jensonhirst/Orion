@@ -27,6 +27,103 @@ local OrionLib = {
 	SaveCfg = false
 }
 
+-- SIA counts which parts of a window players use (sirius.menu/privacy). The client is Rayfield's
+-- sia.lua at a pinned commit, fetched in the background so a window never waits for it.
+-- Turned off by getgenv().ORION_ANALYTICS = false, or by any of Rayfield's own switches.
+local SIA_URL = "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/93a15484026fa46151d5ad9003c734fcff9303f3/sia.lua"
+local SIA_TOKEN = "sia_orion_35aed109bd8c1b43455adaed"
+
+local sia = nil
+local siaState = "off" -- "loading" while the client is fetched, then "on"
+local siaQueue = {} -- calls made while it loads, run in order once it has
+local siaTabs = 0 -- tabs made, across every window
+local siaCurrentTab = 1 -- the tab on show, whose elements count as seen as they're made
+
+local function SiaAllowed()
+	local Allowed = true
+	pcall(function()
+		if game:GetService("RunService"):IsStudio() then Allowed = false end
+	end)
+	pcall(function()
+		local Env = getgenv()
+		if Env.ORION_ANALYTICS == false or Env.RAYFIELD_ANALYTICS == false or Env.DISABLE_RAYFIELD_REQUESTS then
+			Allowed = false
+		end
+	end)
+	-- A player who switched usage analytics off in Rayfield's settings
+	pcall(function()
+		if isfile("Rayfield/settings.rfld") and HttpService:JSONDecode(readfile("Rayfield/settings.rfld")).System.usageAnalytics.Value == false then
+			Allowed = false
+		end
+	end)
+	return Allowed
+end
+
+-- Runs Fn(client) now, after the client loads, or not at all when SIA is off
+local function SiaRun(Fn)
+	if siaState == "on" then
+		pcall(Fn, sia)
+	elseif siaState == "loading" and #siaQueue < 1000 then
+		table.insert(siaQueue, Fn)
+	end
+end
+
+local function SiaStart(Name)
+	if siaState ~= "off" or not SiaAllowed() then return end
+	siaState = "loading"
+	task.spawn(function()
+		local Client = nil
+		pcall(function()
+			Client = loadstring(game:HttpGet(SIA_URL))().new({ token = SIA_TOKEN, lib = "orion", libVersion = "1.0", script = { name = Name } })
+		end)
+		local Queued = siaQueue
+		siaQueue = {}
+		if not Client then
+			siaState = "failed"
+			return
+		end
+		sia, siaState = Client, "on"
+		for _, Fn in ipairs(Queued) do
+			pcall(Fn, Client)
+		end
+	end)
+end
+
+local function SiaCall(Method, ...)
+	local Args = table.pack(...)
+	SiaRun(function(Client) Client[Method](Client, table.unpack(Args, 1, Args.n)) end)
+end
+
+-- An element's handle, for SiaUsed, SiaValue and SiaCallback
+local function SiaElement(Kind, Name, Tab, Section)
+	local Handle = {}
+	SiaRun(function(Client)
+		Client:section(Tab, Section)
+		Handle.Id = Client:element(Kind, Name, Tab)
+		if Tab == siaCurrentTab then Client:tab(Tab) end
+	end)
+	return Handle
+end
+
+-- A player used it. Value is 0 to 1 where the element has one, never what was typed or picked.
+local function SiaUsed(Handle, Action, Value)
+	SiaRun(function(Client) Client:used(Handle.Id, Action, Value) end)
+end
+
+local function SiaValue(Handle, Value)
+	SiaRun(function(Client) Client:state(Handle.Id, Value) end)
+end
+
+-- Runs an author's callback, counting an error and raising it again as before
+local function SiaCallback(Handle, Callback, ...)
+	local Results = table.pack(pcall(Callback, ...))
+	if not Results[1] then
+		SiaRun(function(Client) Client:error(Handle.Id) end)
+		error(Results[2], 0)
+	end
+	return table.unpack(Results, 2, Results.n)
+end
+
 --Feather Icons https://github.com/evoincorp/lucideblox/tree/master/src/modules/util - Created by 7kayoh
 local Icons = {}
 
@@ -95,6 +192,7 @@ task.spawn(function()
 	for _, Connection in next, OrionLib.Connections do
 		Connection:Disconnect()
 	end
+	SiaCall("window", "close")
 end)
 
 local function AddDraggingFunctionality(DragPoint, Main)
@@ -485,30 +583,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	OrionLib.Folder = WindowConfig.ConfigFolder
 	OrionLib.SaveCfg = WindowConfig.SaveConfig
 
-	pcall(function()
-		local fetchSuccess, fetchResult = pcall((game :: any).HttpGet, game, "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/refs/heads/main/reporter.lua")
-		if fetchSuccess and #fetchResult > 0 then
-			local execSuccess, Analytics = pcall(function()
-				return (loadstring(fetchResult) :: any)()
-			end)
-			if execSuccess and Analytics then
-				local reporter = Analytics.new({
-					url          = "https://rayfield-collect.sirius-software-ltd.workers.dev",
-					token        = "e1712bdd9e7aafe203236be61f472609e5ec8efad62aa86244b96aaca0c22267",
-					product_name = "Orion",
-					category     = "UILibrary",
-				})
-				pcall(function()
-					reporter:windowCreated({
-						script_name       = WindowConfig.Name,
-						script_version    = 'Orion Stable',
-						interface_version = 'Orion UI Stable',
-						config_saving     = WindowConfig.SaveConfig,
-					})
-				end)
-			end
-		end
-	end)
+	SiaStart(WindowConfig.Name)
 
 	if WindowConfig.SaveConfig then
 		if not isfolder(WindowConfig.ConfigFolder) then
@@ -674,6 +749,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	AddConnection(CloseBtn.MouseButton1Up, function()
 		MainWindow.Visible = false
 		UIHidden = true
+		SiaCall("window", "minimise")
 		OrionLib:MakeNotification({
 			Name = "Interface Hidden",
 			Content = "Tap RightShift to reopen the interface",
@@ -684,11 +760,13 @@ function OrionLib:MakeWindow(WindowConfig)
 
 	AddConnection(UserInputService.InputBegan, function(Input)
 		if Input.KeyCode == Enum.KeyCode.RightShift and UIHidden then
+			if not MainWindow.Visible then SiaCall("window", "restore") end
 			MainWindow.Visible = true
 		end
 	end)
 
 	AddConnection(MinimizeBtn.MouseButton1Up, function()
+		SiaCall("window", Minimized and "restore" or "minimise")
 		if Minimized then
 			TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 615, 0, 344)}):Play()
 			MinimizeBtn.Ico.Image = "rbxassetid://7072719338"
@@ -744,6 +822,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	if WindowConfig.IntroEnabled then
 		LoadSequence()
 	end	
+	SiaCall("window", "open")
 
 	local TabFunction = {}
 	function TabFunction:MakeTab(TabConfig)
@@ -751,6 +830,10 @@ function OrionLib:MakeWindow(WindowConfig)
 		TabConfig.Name = TabConfig.Name or "Tab"
 		TabConfig.Icon = TabConfig.Icon or ""
 		TabConfig.PremiumOnly = TabConfig.PremiumOnly or false
+
+		siaTabs = siaTabs + 1
+		local SiaTab = siaTabs
+		SiaCall("tabName", SiaTab, TabConfig.Name)
 
 		local TabFrame = SetChildren(SetProps(MakeElement("Button"), {
 			Size = UDim2.new(1, 0, 0, 30),
@@ -800,6 +883,8 @@ function OrionLib:MakeWindow(WindowConfig)
 		end    
 
 		AddConnection(TabFrame.MouseButton1Click, function()
+			siaCurrentTab = SiaTab
+			SiaCall("tab", SiaTab)
 			for _, Tab in next, TabHolder:GetChildren() do
 				if Tab:IsA("TextButton") then
 					Tab.Title.Font = Enum.Font.GothamSemibold
@@ -818,7 +903,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			Container.Visible = true   
 		end)
 
-		local function GetElements(ItemParent)
+		local function GetElements(ItemParent, SiaSection)
 			local ElementFunction = {}
 			function ElementFunction:AddLabel(Text)
 				local LabelFrame = AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 5), {
@@ -886,6 +971,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				ButtonConfig.Icon = ButtonConfig.Icon or "rbxassetid://3944703587"
 
 				local Button = {}
+				local Sia = SiaElement("button", ButtonConfig.Name, SiaTab, SiaSection)
 
 				local Click = SetProps(MakeElement("Button"), {
 					Size = UDim2.new(1, 0, 1, 0)
@@ -919,8 +1005,9 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				AddConnection(Click.MouseButton1Up, function()
 					TweenService:Create(ButtonFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
+					SiaUsed(Sia, "press")
 					spawn(function()
-						ButtonConfig.Callback()
+						SiaCallback(Sia, ButtonConfig.Callback)
 					end)
 				end)
 
@@ -944,6 +1031,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				ToggleConfig.Save = ToggleConfig.Save or false
 
 				local Toggle = {Value = ToggleConfig.Default, Save = ToggleConfig.Save}
+				local Sia = SiaElement("toggle", ToggleConfig.Name, SiaTab, SiaSection)
 
 				local Click = SetProps(MakeElement("Button"), {
 					Size = UDim2.new(1, 0, 1, 0)
@@ -985,10 +1073,11 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				function Toggle:Set(Value)
 					Toggle.Value = Value
+					SiaValue(Sia, Value and 1 or 0)
 					TweenService:Create(ToggleBox, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Toggle.Value and ToggleConfig.Color or OrionLib.Themes.Default.Divider}):Play()
 					TweenService:Create(ToggleBox.Stroke, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Color = Toggle.Value and ToggleConfig.Color or OrionLib.Themes.Default.Stroke}):Play()
 					TweenService:Create(ToggleBox.Ico, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = Toggle.Value and 0 or 1, Size = Toggle.Value and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 8, 0, 8)}):Play()
-					ToggleConfig.Callback(Toggle.Value)
+					SiaCallback(Sia, ToggleConfig.Callback, Toggle.Value)
 				end    
 
 				Toggle:Set(Toggle.Value)
@@ -1004,6 +1093,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				AddConnection(Click.MouseButton1Up, function()
 					TweenService:Create(ToggleFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
 					SaveCfg(game.GameId)
+					SiaUsed(Sia, Toggle.Value and "off" or "on", Toggle.Value and 0 or 1)
 					Toggle:Set(not Toggle.Value)
 				end)
 
@@ -1030,6 +1120,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				SliderConfig.Save = SliderConfig.Save or false
 
 				local Slider = {Value = SliderConfig.Default, Save = SliderConfig.Save}
+				local Sia = SiaElement("slider", SliderConfig.Name, SiaTab, SiaSection)
 				local Dragging = false
 
 				local SliderDrag = SetChildren(SetProps(MakeElement("RoundFrame", SliderConfig.Color, 0, 5), {
@@ -1085,6 +1176,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end)
 				SliderBar.InputEnded:Connect(function(Input) 
 					if Input.UserInputType == Enum.UserInputType.MouseButton1 then 
+						if Dragging then SiaUsed(Sia, "set") end
 						Dragging = false 
 					end 
 				end)
@@ -1102,7 +1194,10 @@ function OrionLib:MakeWindow(WindowConfig)
 					TweenService:Create(SliderDrag,TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{Size = UDim2.fromScale((self.Value - SliderConfig.Min) / (SliderConfig.Max - SliderConfig.Min), 1)}):Play()
 					SliderBar.Value.Text = tostring(self.Value) .. " " .. SliderConfig.ValueName
 					SliderDrag.Value.Text = tostring(self.Value) .. " " .. SliderConfig.ValueName
-					SliderConfig.Callback(self.Value)
+					if SliderConfig.Max > SliderConfig.Min then
+						SiaValue(Sia, (self.Value - SliderConfig.Min) / (SliderConfig.Max - SliderConfig.Min))
+					end
+					SiaCallback(Sia, SliderConfig.Callback, self.Value)
 				end      
 
 				Slider:Set(Slider.Value)
@@ -1122,6 +1217,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				local Dropdown = {Value = DropdownConfig.Default, Options = DropdownConfig.Options, Buttons = {}, Toggled = false, Type = "Dropdown", Save = DropdownConfig.Save}
 				local MaxElements = 5
+				local Sia = SiaElement("dropdown", DropdownConfig.Name, SiaTab, SiaSection)
 
 				if not table.find(Dropdown.Options, Dropdown.Value) then
 					Dropdown.Value = "..."
@@ -1205,6 +1301,7 @@ function OrionLib:MakeWindow(WindowConfig)
 						}), "Divider")
 
 						AddConnection(OptionBtn.MouseButton1Click, function()
+							SiaUsed(Sia, "pick", ((table.find(Dropdown.Options, Option) or 1) - 1) / math.max(#Dropdown.Options - 1, 1))
 							Dropdown:Set(Option)
 							SaveCfg(game.GameId)
 						end)
@@ -1245,7 +1342,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					end	
 					TweenService:Create(Dropdown.Buttons[Value],TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{BackgroundTransparency = 0}):Play()
 					TweenService:Create(Dropdown.Buttons[Value].Title,TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{TextTransparency = 0}):Play()
-					return DropdownConfig.Callback(Dropdown.Value)
+					return SiaCallback(Sia, DropdownConfig.Callback, Dropdown.Value)
 				end
 
 				AddConnection(Click.MouseButton1Click, function()
@@ -1276,6 +1373,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				local Bind = {Value, Binding = false, Type = "Bind", Save = BindConfig.Save}
 				local Holding = false
+				local Sia = SiaElement("keybind", BindConfig.Name, SiaTab, SiaSection)
 
 				local Click = SetProps(MakeElement("Button"), {
 					Size = UDim2.new(1, 0, 1, 0)
@@ -1326,11 +1424,12 @@ function OrionLib:MakeWindow(WindowConfig)
 				AddConnection(UserInputService.InputBegan, function(Input)
 					if UserInputService:GetFocusedTextBox() then return end
 					if (Input.KeyCode.Name == Bind.Value or Input.UserInputType.Name == Bind.Value) and not Bind.Binding then
+						SiaUsed(Sia, "press")
 						if BindConfig.Hold then
 							Holding = true
-							BindConfig.Callback(Holding)
+							SiaCallback(Sia, BindConfig.Callback, Holding)
 						else
-							BindConfig.Callback()
+							SiaCallback(Sia, BindConfig.Callback)
 						end
 					elseif Bind.Binding then
 						local Key
@@ -1345,6 +1444,7 @@ function OrionLib:MakeWindow(WindowConfig)
 							end
 						end)
 						Key = Key or Bind.Value
+						SiaUsed(Sia, "bind")
 						Bind:Set(Key)
 						SaveCfg(game.GameId)
 					end
@@ -1354,7 +1454,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					if Input.KeyCode.Name == Bind.Value or Input.UserInputType.Name == Bind.Value then
 						if BindConfig.Hold and Holding then
 							Holding = false
-							BindConfig.Callback(Holding)
+							SiaCallback(Sia, BindConfig.Callback, Holding)
 						end
 					end
 				end)
@@ -1394,6 +1494,8 @@ function OrionLib:MakeWindow(WindowConfig)
 				TextboxConfig.Default = TextboxConfig.Default or ""
 				TextboxConfig.TextDisappear = TextboxConfig.TextDisappear or false
 				TextboxConfig.Callback = TextboxConfig.Callback or function() end
+
+				local Sia = SiaElement("input", TextboxConfig.Name, SiaTab, SiaSection)
 
 				local Click = SetProps(MakeElement("Button"), {
 					Size = UDim2.new(1, 0, 1, 0)
@@ -1442,7 +1544,8 @@ function OrionLib:MakeWindow(WindowConfig)
 				end)
 
 				AddConnection(TextboxActual.FocusLost, function()
-					TextboxConfig.Callback(TextboxActual.Text)
+					SiaUsed(Sia, "set")
+					SiaCallback(Sia, TextboxConfig.Callback, TextboxActual.Text)
 					if TextboxConfig.TextDisappear then
 						TextboxActual.Text = ""
 					end	
@@ -1476,6 +1579,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				ColorpickerConfig.Save = ColorpickerConfig.Save or false
 
 				local ColorH, ColorS, ColorV = 1, 1, 1
+				local Sia = SiaElement("colorpicker", ColorpickerConfig.Name, SiaTab, SiaSection)
 				local Colorpicker = {Value = ColorpickerConfig.Default, Toggled = false, Type = "Colorpicker", Save = ColorpickerConfig.Save}
 
 				local ColorSelection = Create("ImageLabel", {
@@ -1583,7 +1687,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					ColorpickerBox.BackgroundColor3 = Color3.fromHSV(ColorH, ColorS, ColorV)
 					Color.BackgroundColor3 = Color3.fromHSV(ColorH, 1, 1)
 					Colorpicker:Set(ColorpickerBox.BackgroundColor3)
-					ColorpickerConfig.Callback(ColorpickerBox.BackgroundColor3)
+					SiaCallback(Sia, ColorpickerConfig.Callback, ColorpickerBox.BackgroundColor3)
 					SaveCfg(game.GameId)
 				end
 
@@ -1612,6 +1716,7 @@ function OrionLib:MakeWindow(WindowConfig)
 						if ColorInput then
 							ColorInput:Disconnect()
 						end
+						SiaUsed(Sia, "set")
 					end
 				end)
 
@@ -1637,13 +1742,14 @@ function OrionLib:MakeWindow(WindowConfig)
 						if HueInput then
 							HueInput:Disconnect()
 						end
+						SiaUsed(Sia, "set")
 					end
 				end)
 
 				function Colorpicker:Set(Value)
 					Colorpicker.Value = Value
 					ColorpickerBox.BackgroundColor3 = Colorpicker.Value
-					ColorpickerConfig.Callback(Colorpicker.Value)
+					SiaCallback(Sia, ColorpickerConfig.Callback, Colorpicker.Value)
 				end
 
 				Colorpicker:Set(Colorpicker.Value)
@@ -1685,7 +1791,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			end)
 
 			local SectionFunction = {}
-			for i, v in next, GetElements(SectionFrame.Holder) do
+			for i, v in next, GetElements(SectionFrame.Holder, SectionConfig.Name) do
 				SectionFunction[i] = v 
 			end
 			return SectionFunction

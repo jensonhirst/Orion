@@ -8,6 +8,16 @@ local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/jen
 
 
 
+## Usage Analytics
+Orion counts which parts of a window are used, as Rayfield does. Names of players and anything typed are never sent. What is sent: https://sirius.menu/privacy
+
+Set this before booting the library to turn it off:
+```lua
+getgenv().ORION_ANALYTICS = false
+```
+
+
+
 ## Creating a Window
 ```lua
 local Window = OrionLib:MakeWindow({Name = "Title of the library", HidePremium = false, SaveConfig = true, ConfigFolder = "OrionTest"})
