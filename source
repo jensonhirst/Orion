@@ -856,10 +856,12 @@ function OrionLib:MakeWindow(WindowConfig)
 
 	AddConnection(MinimizeBtn.MouseButton1Click, function()
 		SiaCall("window", Minimized and "restore" or "minimise")
-		if Minimized then
+		Minimized = not Minimized
+		if not Minimized then
 			TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 615, 0, 344)}):Play()
 			MinimizeBtn.Ico.Image = "rbxassetid://7072719338"
 			wait(.02)
+			if Minimized then return end
 			MainWindow.ClipsDescendants = false
 			WindowStuff.Visible = true
 			WindowTopBarLine.Visible = true
@@ -870,9 +872,9 @@ function OrionLib:MakeWindow(WindowConfig)
 
 			TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, WindowName.TextBounds.X + 140, 0, 50)}):Play()
 			wait(0.1)
+			if not Minimized then return end
 			WindowStuff.Visible = false	
 		end
-		Minimized = not Minimized    
 	end)
 
 	local function LoadSequence()
