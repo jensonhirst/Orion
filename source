@@ -792,13 +792,56 @@ function OrionLib:MakeWindow(WindowConfig)
 
 	AddDraggingFunctionality(DragPoint, MainWindow)
 
+	local ReopenButton
+	local function ShowReopenButton()
+		if not ReopenButton then
+			ReopenButton = AddThemeObject(SetChildren(SetProps(MakeElement("Button"), {
+				Name = "ReopenButton",
+				Parent = Orion,
+				AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 0, 8),
+				Size = UDim2.new(0, 0, 0, 32),
+				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = 0,
+				Font = Enum.Font.GothamBold,
+				RichText = true,
+				Text = "Open " .. WindowConfig.Name,
+				TextColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Text,
+				TextSize = 14
+			}), {
+				MakeElement("Corner", 0, 7),
+				AddThemeObject(MakeElement("Stroke"), "Stroke"),
+				MakeElement("Padding", 0, 14, 14, 0)
+			}), "Second")
+			ReopenButton.UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+			AddConnection(ReopenButton.MouseButton1Click, function()
+				SiaCall("window", "restore")
+				MainWindow.Visible = true
+			end)
+		end
+		ReopenButton.Visible = true
+	end
+
+	AddConnection(MainWindow:GetPropertyChangedSignal("Visible"), function()
+		if MainWindow.Visible then
+			UIHidden = false
+			if ReopenButton then
+				ReopenButton.Visible = false
+			end
+		end
+	end)
+
 	AddConnection(CloseBtn.MouseButton1Click, function()
 		MainWindow.Visible = false
 		UIHidden = true
+		if UserInputService.TouchEnabled then
+			ShowReopenButton()
+		end
 		SiaCall("window", "minimise")
 		OrionLib:MakeNotification({
 			Name = "Interface Hidden",
-			Content = "Tap RightShift to reopen the interface",
+			Content = UserInputService.TouchEnabled and "Tap the button at the top of the screen to reopen the interface" or "Tap RightShift to reopen the interface",
 			Time = 5
 		})
 		WindowConfig.CloseCallback()
