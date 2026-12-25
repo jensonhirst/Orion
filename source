@@ -1897,13 +1897,18 @@ function OrionLib:MakeWindow(WindowConfig)
 
 		if TabConfig.PremiumOnly then
 			for i, v in next, ElementFunction do
-				ElementFunction[i] = function() end
+				ElementFunction[i] = function()
+					return {Set = function() end, Refresh = function() end}
+				end
 			end    
+			ElementFunction.AddSection = function()
+				return ElementFunction
+			end
 			Container:FindFirstChild("UIListLayout"):Destroy()
 			Container:FindFirstChild("UIPadding"):Destroy()
 			SetChildren(SetProps(MakeElement("TFrame"), {
 				Size = UDim2.new(1, 0, 1, 0),
-				Parent = ItemParent
+				Parent = Container
 			}), {
 				AddThemeObject(SetProps(MakeElement("Image", "rbxassetid://3610239960"), {
 					Size = UDim2.new(0, 18, 0, 18),
