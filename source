@@ -1051,7 +1051,11 @@ function OrionLib:MakeWindow(WindowConfig)
 				ParagraphFrame.Content.Text = Content
 
 				local ParagraphFunction = {}
-				function ParagraphFunction:Set(ToChange)
+				function ParagraphFunction:Set(ToChange, NewContent)
+					if NewContent ~= nil then
+						ParagraphFrame.Title.Text = ToChange
+						ToChange = NewContent
+					end
 					ParagraphFrame.Content.Text = ToChange
 				end
 				return ParagraphFunction
