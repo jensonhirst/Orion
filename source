@@ -126,14 +126,24 @@ end
 
 --Feather Icons https://github.com/evoincorp/lucideblox/tree/master/src/modules/util - Created by 7kayoh
 local Icons = {}
+local WaitingIcons = {} -- images created before the icon list arrived
 
-local Success, Response = pcall(function()
-	Icons = HttpService:JSONDecode(game:HttpGetAsync("https://raw.githubusercontent.com/evoincorp/lucideblox/master/src/modules/util/icons.json")).icons
+task.spawn(function()
+	local Success, Response = pcall(function()
+		Icons = HttpService:JSONDecode(game:HttpGet("https://raw.githubusercontent.com/evoincorp/lucideblox/master/src/modules/util/icons.json")).icons or {}
+	end)
+
+	if not Success then
+		warn("\nOrion Library - Failed to load Feather Icons. Error code: " .. tostring(Response) .. "\n")
+	end
+
+	for Image, IconName in next, WaitingIcons do
+		if Icons[IconName] ~= nil then
+			Image.Image = Icons[IconName]
+		end
+	end
+	WaitingIcons = nil
 end)
-
-if not Success then
-	warn("\nOrion Library - Failed to load Feather Icons. Error code: " .. Response .. "\n")
-end	
 
 local function GetIcon(IconName)
 	if Icons[IconName] ~= nil then
@@ -433,6 +443,8 @@ CreateElement("Image", function(ImageID)
 
 	if GetIcon(ImageID) ~= nil then
 		ImageNew.Image = GetIcon(ImageID)
+	elseif WaitingIcons and ImageID ~= nil then
+		WaitingIcons[ImageNew] = ImageID
 	end	
 
 	return ImageNew
