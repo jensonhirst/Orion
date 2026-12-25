@@ -1383,6 +1383,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				local function AddOptions(Options)
 					for _, Option in pairs(Options) do
+						if Dropdown.Buttons[Option] then continue end
 						local OptionBtn = AddThemeObject(SetProps(SetChildren(MakeElement("Button", Color3.fromRGB(40, 40, 40)), {
 							MakeElement("Corner", 0, 6),
 							AddThemeObject(SetProps(MakeElement("Label", Option, 13, 0.4), {
@@ -1408,14 +1409,25 @@ function OrionLib:MakeWindow(WindowConfig)
 				end	
 
 				function Dropdown:Refresh(Options, Delete)
+					local NewOptions, Added = {}, {}
+					local function AddNew(List)
+						for _, Option in pairs(List) do
+							if not Added[Option] then
+								Added[Option] = true
+								table.insert(NewOptions, Option)
+							end
+						end
+					end
 					if Delete then
 						for _,v in pairs(Dropdown.Buttons) do
 							v:Destroy()
 						end    
-						table.clear(Dropdown.Options)
 						table.clear(Dropdown.Buttons)
+					else
+						AddNew(Dropdown.Options)
 					end
-					Dropdown.Options = Options
+					AddNew(Options)
+					Dropdown.Options = NewOptions
 					AddOptions(Dropdown.Options)
 				end  
 
