@@ -145,34 +145,23 @@ end
 
 local Orion = Instance.new("ScreenGui")
 Orion.Name = "Orion"
-if syn then
+if syn and syn.protect_gui then
 	syn.protect_gui(Orion)
-	Orion.Parent = game.CoreGui
+	Orion.Parent = game:GetService("CoreGui")
 else
-	Orion.Parent = gethui() or game.CoreGui
+	Orion.Parent = gethui and gethui() or game:GetService("CoreGui")
 end
 
-if gethui then
-	for _, Interface in ipairs(gethui():GetChildren()) do
-		if Interface.Name == Orion.Name and Interface ~= Orion then
-			Interface:Destroy()
-		end
-	end
-else
-	for _, Interface in ipairs(game.CoreGui:GetChildren()) do
-		if Interface.Name == Orion.Name and Interface ~= Orion then
-			Interface:Destroy()
-		end
+local GuiParent = Orion.Parent
+
+for _, Interface in ipairs(GuiParent:GetChildren()) do
+	if Interface.Name == Orion.Name and Interface ~= Orion then
+		Interface:Destroy()
 	end
 end
 
 function OrionLib:IsRunning()
-	if gethui then
-		return Orion.Parent == gethui()
-	else
-		return Orion.Parent == game:GetService("CoreGui")
-	end
-
+	return Orion.Parent == GuiParent
 end
 
 local function AddConnection(Signal, Function)
