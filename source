@@ -1151,6 +1151,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				local Slider = {Value = SliderConfig.Default, Save = SliderConfig.Save}
 				local Sia = SiaElement("slider", SliderConfig.Name, SiaTab, SiaSection)
 				local Dragging = false
+				local StartPos
 
 				local SliderDrag = SetChildren(SetProps(MakeElement("RoundFrame", SliderConfig.Color, 0, 5), {
 					Size = UDim2.new(0, 0, 1, 0),
@@ -1198,24 +1199,29 @@ function OrionLib:MakeWindow(WindowConfig)
 					SliderBar
 				}), "Second")
 
-				SliderBar.InputBegan:Connect(function(Input)
-					if Input.UserInputType == Enum.UserInputType.MouseButton1 then 
-						Dragging = true 
-					end 
-				end)
-				SliderBar.InputEnded:Connect(function(Input) 
-					if Input.UserInputType == Enum.UserInputType.MouseButton1 then 
-						if Dragging then SiaUsed(Sia, "set") end
-						Dragging = false 
-					end 
-				end)
-
-				UserInputService.InputChanged:Connect(function(Input)
-					if Dragging and Input.UserInputType == Enum.UserInputType.MouseMovement then 
-						local SizeScale = math.clamp((Input.Position.X - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X, 0, 1)
-						Slider:Set(SliderConfig.Min + ((SliderConfig.Max - SliderConfig.Min) * SizeScale)) 
-						SaveCfg(game.GameId)
+				AddDragInput(SliderBar, function(Input)
+					Dragging = Input.UserInputType == Enum.UserInputType.MouseButton1
+					StartPos = Input.Position
+				end, function(Input)
+					if not Dragging then
+						-- A finger has to move sideways first: up or down is the player scrolling the tab
+						local Delta = Input.Position - StartPos
+						if math.max(math.abs(Delta.X), math.abs(Delta.Y)) < 6 then
+							return
+						end
+						if math.abs(Delta.Y) > math.abs(Delta.X) then
+							return false
+						end
+						Dragging = true
+						Container.ScrollingEnabled = false
 					end
+					local SizeScale = math.clamp((Input.Position.X - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X, 0, 1)
+					SaveCfg(game.GameId)
+					Slider:Set(SliderConfig.Min + ((SliderConfig.Max - SliderConfig.Min) * SizeScale)) 
+				end, function()
+					if Dragging then SiaUsed(Sia, "set") end
+					Dragging = false
+					Container.ScrollingEnabled = true
 				end)
 
 				function Slider:Set(Value)
