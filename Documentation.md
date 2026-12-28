@@ -2,7 +2,7 @@
 
 The [classic-mobile branch](https://github.com/alfhans988/Orion/tree/classic-mobile) keeps Orion’s original dark-gray window and sidebar. Touch support turns on automatically when the library loads on a touch-enabled device.
 
-[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [Mobile controls](#mobile-controls) · [Search](#universal-search)
+[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [Windows](#multiple-windows) · [Sidebar](#collapsible-sidebar) · [Mobile controls](#mobile-controls) · [Search](#universal-search)
 
 ## Booting the Library
 
@@ -51,13 +51,15 @@ Tap the slider near the right edge. The label should change from **Volume 50%** 
 
 ## Mobile controls
 
-The window uses its original 615 × 344 size when it fits. On smaller screens it narrows the sidebar and fits the window inside the safe area. Rotating the device recenters the window.
+Windows start at 615 × 344 when space allows. Orion fits each window inside the safe area and narrows its sidebar on smaller screens. On rotation, untouched windows recenter with a small offset between them. Windows you moved or resized keep their preferred bounds wherever they fit.
 
 | Action | Touch gesture |
 | --- | --- |
-| Move the window | Drag the title bar away from the minimize and close buttons. |
+| Move or resize | Drag the title area to move a window. Drag the diagonal grip in the bottom-right corner to resize it. |
+| Switch windows | Tap an exposed part of a window or use the overlapping squares beside search. |
+| Collapse or expand the sidebar | Tap the panel icon at the top left. Hold a collapsed tab icon to see its name. |
 | Minimize or restore | Tap the minus button, then tap the restore icon in the same spot. |
-| Hide or reopen | Tap **×**, then tap **Open Orion** at the top of the screen. The button uses your window name. A keyboard can also reopen it with **Right Shift**. |
+| Hide or reopen | Tap **×**. Choose the window from the window switcher. When all windows are hidden, tap **Open** followed by the window name at the top of the screen. |
 | Navigate | Tap a tab. Swipe vertically in the sidebar or the current page to scroll each one independently. |
 | Use a slider | Tap the track to jump to a value or drag sideways to adjust it. Start with a vertical swipe to scroll the page without changing the value. |
 | Pick a color | Tap the row to expand it. Drag the vertical hue strip, then drag inside the color square to adjust saturation and brightness. |
@@ -72,7 +74,7 @@ Rows fade near the top and bottom to show where more content is available. The c
 
 ## Universal search
 
-Tap the magnifying glass beside the minimize button or press **Ctrl + K**. Type part of a name, a control type, or words from different levels of a path. For example, `display color` can find `Options → Display → Text color`. Exact names appear first. Search also recognizes common typos and aliases such as `switch` for a toggle.
+Tap the magnifying glass beside the minimize button or press **Ctrl + K**. Search covers the active window. Type part of a name, a control type, or words from different levels of a path. For example, `display color` can find `Options → Display → Text color`. Exact names appear first. Search also recognizes common typos and aliases such as `switch` for a toggle.
 
 Select a result to open its tab, expand its parent sections, and scroll to the highlighted control. A search for a dropdown option takes you to the dropdown and keeps its current selection. Each control appears once. The path distinguishes controls that share a name.
 
@@ -114,11 +116,54 @@ local Window = OrionLib:MakeWindow({
 })
 ```
 
-- `Name` sets the title and the mobile reopen button text.
+- `Name` sets the title, the default window ID, and the mobile reopen button text.
 - `ShowIcon` displays `Icon` beside the title. `HidePremium` adjusts the profile label layout.
-- `IntroEnabled` controls the opening animation. Set `IntroText` and `IntroIcon` to customize it.
+- `IntroEnabled` controls the introductory logo and text. Set `IntroText` and `IntroIcon` to customize them. Windows still scale and fade into view when the intro is disabled.
 - `CloseCallback` runs when the close button hides the window.
 - `SaveConfig` and `ConfigFolder` control [file-based settings](#saving-settings).
+
+## Multiple windows
+
+Load Orion **once**. Call `OrionLib:MakeWindow` for each window, then add tabs to the handle it returns. Loading the library again replaces the running interface.
+
+To try two windows, put this after the first `Window` declaration above and before `OrionLib:Init()`.
+
+```lua
+local Tools = OrionLib:MakeWindow({
+    Name = "Tools",
+    IntroEnabled = false,
+    SidebarCollapsed = true
+})
+local Quick = Tools:MakeTab({Name = "Quick actions", Icon = "rbxassetid://4483345998"})
+Quick:AddButton({
+    Name = "Show Orion",
+    Callback = function()
+        Window:Focus()
+    end
+})
+local Preferences = Tools:MakeTab({Name = "Preferences"})
+Preferences:AddToggle({Name = "Show tips", Default = true, Flag = "showTips"})
+```
+
+Click or tap a window to bring it to the front. When there are two or more windows, the **overlapping squares** icon opens a scrollable list. Select a window to bring it forward, even if it is covered, minimized, or closed. With all windows closed, **Right Shift** reopens the most recently closed window. Each additional press reopens one more.
+
+Each window keeps its own position, size, sidebar, active tab, scroll positions, profile, search index, and controls for the current session. Keyboard shortcuts and keybinds go to the focused window. Closing with **×** keeps the window available for restoration and calls its `CloseCallback` once.
+
+| Call | Effect |
+| --- | --- |
+| `Tools:Focus()` | Bring Tools to the front and restore it if needed. |
+| `Tools:Minimize()` | Shrink Tools to its title bar. The bar can still be dragged. |
+| `Tools:Restore()` | Reopen or expand Tools with its previous size and controls. |
+| `Tools:Close()` | Hide just Tools. |
+| `Tools.Flags.showTips.Value` | Read the toggle in Tools, even if another window uses the same flag. |
+
+By default, calling `MakeWindow` again with the same name returns and focuses the existing handle. Add tabs once, then use `:Focus()` to return to them. Give windows different `Id` strings to reuse a title, or set `AllowDuplicate = true` to request a separate instance with an automatically numbered ID. Read the assigned ID through `Tools.Id`.
+
+## Collapsible sidebar
+
+Click or tap the **panel icon at the top left** to switch modes. Expanded is the default. Set `SidebarCollapsed = true` in `MakeWindow` to start in icon-only mode. The selected tab keeps its indicator, and a tab with no icon shows its initial. Hover over an icon or hold it for about half a second on a touchscreen to read its name without selecting it. The profile picture stays in the footer.
+
+Use `Window:SetSidebarCollapsed(true)` to collapse, `Window:SetSidebarCollapsed(false)` to expand, and `Window:IsSidebarCollapsed()` to check the current mode.
 
 ## Creating a Tab
 
@@ -299,7 +344,7 @@ Dropdown:Set("Compact")
 
 ## How flags work
 
-A unique `Flag` lets you read a control through `OrionLib.Flags`. Toggles, sliders, dropdowns, binds and color pickers support flags.
+A unique `Flag` lets you read a control through `Window.Flags`. Toggles, sliders, dropdowns, binds and color pickers support flags. The original `OrionLib.Flags` lookup still works and refers to the first window that registered that flag. Use the window handle when names repeat.
 
 ```lua
 Tab:AddToggle({
@@ -308,14 +353,14 @@ Tab:AddToggle({
     Flag = "showTips",
     Save = true
 })
-print(OrionLib.Flags["showTips"].Value)
+print(Window.Flags["showTips"].Value)
 ```
 
 ## Saving settings
 
 Flags work in memory with `SaveConfig = false`. Keep this setting in a standard Studio LocalScript because the original file-based configuration needs external file APIs.
 
-In a runtime that supplies those APIs, set `SaveConfig = true` and `ConfigFolder` on the window. Give each saved control a unique `Flag` and set `Save = true`. Orion uses the game ID as the configuration filename.
+In a runtime that supplies those APIs, set `SaveConfig = true` and `ConfigFolder` on the window. Give each saved control a unique `Flag` within its window and set `Save = true`. A single window without an explicit ID keeps the original game ID filename. If several windows share a folder, give each a stable `Id` so their files stay separate even if the creation order changes. Explicit IDs and additional windows sharing a filename get an encoded suffix.
 
 ## Finishing your script
 
@@ -327,7 +372,7 @@ OrionLib:Init()
 
 ## Destroying the Interface
 
-Call this only when you want to remove the interface. To hide it temporarily, use the close button.
+This removes **all windows**. To hide one temporarily, use its close button or `Window:Close()`.
 
 ```lua
 OrionLib:Destroy()

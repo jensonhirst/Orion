@@ -205,44 +205,64 @@ task.spawn(function()
 	SiaCall("window", "close")
 end)
 
--- A gesture owns one finger until it ends, even when it moves outside the control.
-local CancelTouch
-local function EndTouch()
-	if CancelTouch then CancelTouch() end
+-- A window owns its active gesture, including when a finger leaves the
+-- control. Changing a different window must not cancel that gesture.
+local GestureRoots, Gestures, Pointers = {}, {}, {}
+local MouseButton = Enum.UserInputType.MouseButton1
+local function EndTouch(Window)
+	if Window then
+		if Gestures[Window] then Gestures[Window].Release(true) end
+		return
+	end
+	for _, Gesture in pairs(Gestures) do Gesture.Release(true) end
 end
-if TouchEnabled then
-	AddConnection(UserInputService.WindowFocusReleased, EndTouch)
-	AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), EndTouch)
-	AddConnection(Orion.Destroying, EndTouch)
+local function ReleaseAll()
+	EndTouch()
 end
+AddConnection(UserInputService.WindowFocusReleased, ReleaseAll)
+AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), ReleaseAll)
+AddConnection(Orion.Destroying, ReleaseAll)
 
--- Follows the mouse or one finger from a press on Object until it is let go, wherever that happens.
--- Moved can return false to give up on the current press.
+-- Route movement directly to a captured pointer. The number of sliders,
+-- color pickers and inactive windows doesn't affect the cost of a drag.
+AddConnection(UserInputService.InputChanged, function(Input)
+	local Key = Input.UserInputType == Enum.UserInputType.MouseMovement and MouseButton or Input
+	local Gesture = Pointers[Key]
+	if Gesture and Gesture.Move and Gesture.Move(Input) == false and Pointers[Key] == Gesture then
+		Gesture.Release(true)
+	end
+end)
+AddConnection(UserInputService.InputEnded, function(Input)
+	local Gesture = Pointers[Input.UserInputType == MouseButton and MouseButton or Input]
+	if Gesture then Gesture.Release(Input.UserInputState == Enum.UserInputState.Cancel) end
+end)
+
 local function AddDragInput(Object, Began, Moved, Ended, TouchOnly)
-	local Held, StateChanged
-	if TouchEnabled then Object.Active = true end
+	local Held, StateChanged, Owner, Key
+	Object.Active = true
 
 	local function Release(Cancelled)
 		local Input = Held
 		Held = nil
+		Gestures[Owner], Pointers[Key] = nil, nil
 		if StateChanged then
 			StateChanged:Disconnect()
-			StateChanged, CancelTouch = nil, nil
+			StateChanged = nil
 		end
-		if Ended then
-			Ended(Input, Cancelled)
-		end
+		if Ended then Ended(Input, Cancelled) end
 	end
 
 	AddConnection(Object.InputBegan, function(Input)
-		if Input.UserInputType ~= Touch and (TouchOnly or Input.UserInputType ~= Enum.UserInputType.MouseButton1) then
-			return
-		end
-		if CancelTouch then return end
-		if Held then Release(true) end
-		Held = Input
+		if Input.UserInputType ~= Touch and (TouchOnly or Input.UserInputType ~= MouseButton) then return end
+		local Pointer = Input.UserInputType == Touch and Input or MouseButton
+		if Pointers[Pointer] then return end
+		local Root = Object
+		while Root and not GestureRoots[Root] do Root = Root.Parent end
+		if not Root or Gestures[Root] or GestureRoots[Root].Hidden then return end
+		Owner, Held, Key = Root, Input, Pointer
+		Gestures[Owner] = {Release = Release, Move = Moved}
+		Pointers[Key] = Gestures[Owner]
 		if Input.UserInputType == Touch then
-			CancelTouch = function() Release(true) end
 			StateChanged = Input:GetPropertyChangedSignal("UserInputState"):Connect(function()
 				local State = Input.UserInputState
 				if Held == Input and (State == Enum.UserInputState.Cancel or State == Enum.UserInputState.End) then
@@ -253,37 +273,7 @@ local function AddDragInput(Object, Began, Moved, Ended, TouchOnly)
 		Began(Input)
 	end)
 
-	AddConnection(UserInputService.InputChanged, function(Input)
-		if not Held then return end
-		local Follows = Input == Held
-		if Held.UserInputType == Enum.UserInputType.MouseButton1 then
-			Follows = Input.UserInputType == Enum.UserInputType.MouseMovement
-		end
-		if Follows and Moved and Moved(Input) == false then
-			Release(true)
-		end
-	end)
-
-	AddConnection(UserInputService.InputEnded, function(Input)
-		if not Held then return end
-		if Input == Held or (Held.UserInputType == Enum.UserInputType.MouseButton1 and Input.UserInputType == Enum.UserInputType.MouseButton1) then
-			Release(Input.UserInputState == Enum.UserInputState.Cancel)
-		end
-	end)
 end
-
-local function AddDraggingFunctionality(DragPoint, Main)
-	pcall(function()
-		local StartPos, FramePos
-		AddDragInput(DragPoint, function(Input)
-			StartPos = Input.Position
-			FramePos = Main.Position
-		end, function(Input)
-			local Delta = Input.Position - StartPos
-			TweenService:Create(Main, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position  = UDim2.new(FramePos.X.Scale,FramePos.X.Offset + Delta.X, FramePos.Y.Scale, FramePos.Y.Offset + Delta.Y)}):Play()
-		end)
-	end)
-end   
 
 local function Create(Name, Properties, Children)
 	local Object = Instance.new(Name)
@@ -370,47 +360,84 @@ local function UnpackColor(Color)
 	return Color3.fromRGB(Color.R, Color.G, Color.B)
 end
 
-local function LoadCfg(Config)
+-- Root z-indices follow this back-to-front list. Each record owns its
+-- handle, config, gestures and visuals, even while the window is hidden.
+local Windows = {Stack = {}, ById = {}, Files = {}, Active = nil}
+
+local function WindowId(Config)
+	local Base = tostring(Config.Id or Config.Name)
+	if not Config.AllowDuplicate then return Base end
+	local Id, N = Base, 1
+	while Windows.ById[Id] do
+		N = N + 1
+		Id = Base .. " #" .. N
+	end
+	return Id
+end
+
+local function ConfigureWindow(Id, Config)
+	local Record = {
+		Handle = {Id = Id, Flags = {}}, Name = Config.Name, Folder = Config.ConfigFolder,
+		Save = Config.SaveConfig, Hidden = false, Minimized = false, Ready = false
+	}
+	Windows.ById[Id] = Record
+	table.insert(Windows.Stack, Record)
+	Record.Index = #Windows.Stack
+	if Record.Index == 1 then
+		OrionLib.Folder, OrionLib.SaveCfg = Record.Folder, Record.Save
+	end
+	if Record.Save then
+		local Base = Record.Folder .. "/" .. game.GameId
+		-- Keep legacy filenames. An explicit identity or another window using
+		-- the same folder gets a filesystem-safe, independent suffix.
+		if Config.Id ~= nil or Windows.Files[Base] then
+			Base = Base .. "-" .. Id:gsub(".", function(C) return string.format("%02x", C:byte()) end)
+		end
+		Windows.Files[Base] = true
+		Record.Path = Base .. ".txt"
+	end
+	return Record
+end
+
+local function RegisterFlag(Record, Key, Control)
+	local Flags = Record.Handle.Flags
+	if not OrionLib.Flags[Key] or OrionLib.Flags[Key] == Flags[Key] then
+		OrionLib.Flags[Key] = Control
+	end
+	Flags[Key] = Control
+end
+
+local function LoadCfg(Record, Config)
 	local Data = HttpService:JSONDecode(Config)
-	table.foreach(Data, function(a,b)
-		if OrionLib.Flags[a] then
-			spawn(function() 
-				if OrionLib.Flags[a].Type == "Colorpicker" then
-					OrionLib.Flags[a]:Set(UnpackColor(b))
-				else
-					OrionLib.Flags[a]:Set(b)
-				end    
+	table.foreach(Data, function(Key, Value)
+		local Control = Record.Handle.Flags[Key]
+		if Control then
+			spawn(function()
+				Control:Set(Control.Type == "Colorpicker" and UnpackColor(Value) or Value)
 			end)
 		else
-			warn("Orion Library Config Loader - Could not find ", a ,b)
+			warn("Orion Library Config Loader - Could not find ", Key, Value)
 		end
 	end)
 end
 
-local function WriteCfg(Name)
+local function WriteCfg(Record)
 	local Data = {}
-	for i,v in pairs(OrionLib.Flags) do
-		if v.Save then
-			if v.Type == "Colorpicker" then
-				Data[i] = PackColor(v.Value)
-			else
-				Data[i] = v.Value
-			end
-		end	
+	for Key, Control in pairs(Record.Handle.Flags) do
+		if Control.Save then
+			Data[Key] = Control.Type == "Colorpicker" and PackColor(Control.Value) or Control.Value
+		end
 	end
-	writefile(OrionLib.Folder .. "/" .. Name .. ".txt", tostring(HttpService:JSONEncode(Data)))
+	writefile(Record.Path, tostring(HttpService:JSONEncode(Data)))
 end
 
--- Call it before running a callback, since a callback may never return. The values are read when the file is written.
-local SavePending = false
-local function SaveCfg(Name)
-	if not OrionLib.SaveCfg or SavePending then
-		return
-	end
-	SavePending = true
+-- Schedule before callbacks (which can yield) and coalesce only this window's writes.
+local function SaveCfg(Record)
+	if not Record.Save or Record.SavePending then return end
+	Record.SavePending = true
 	task.delay(0.3, function()
-		SavePending = false
-		local Success, Response = pcall(WriteCfg, Name)
+		Record.SavePending = false
+		local Success, Response = pcall(WriteCfg, Record)
 		if not Success then
 			warn("Orion Library - Failed to save the config. Error: " .. tostring(Response))
 		end
@@ -843,19 +870,22 @@ function OrionLib:MakeNotification(NotificationConfig)
 end    
 
 function OrionLib:Init()
-	if OrionLib.SaveCfg then	
-		pcall(function()
-			if isfile(OrionLib.Folder .. "/" .. game.GameId .. ".txt") then
-				LoadCfg(readfile(OrionLib.Folder .. "/" .. game.GameId .. ".txt"))
-				OrionLib:MakeNotification({
-					Name = "Configuration",
-					Content = "Auto-loaded configuration for the game " .. game.GameId .. ".",
-					Time = 5
-				})
-			end
-		end)		
-	end	
-end	
+	for _, Record in ipairs(Windows.Stack) do
+		if Record.Save and not Record.Initialized then
+			Record.Initialized = true
+			pcall(function()
+				if isfile(Record.Path) then
+					LoadCfg(Record, readfile(Record.Path))
+					OrionLib:MakeNotification({
+						Name = "Configuration",
+						Content = "Auto-loaded configuration for the game " .. game.GameId .. ".",
+						Time = 5
+					})
+				end
+			end)
+		end
+	end
+end
 
 -- Per-window search. Keep only labels and author-supplied keywords in the
 -- index. Never inspect a textbox's contents or run a control's callback.
@@ -1249,7 +1279,187 @@ local function SearchResults(Search, Panel, Input, Choose)
 	AddConnection(Input:GetPropertyChangedSignal("Text"), function() Refresh(true) end)
 end
 
-local function MakeSearch(Window, WindowName, Drag, Tabs)
+-- Sibling ordering keeps each window's search panel, page effects and
+-- tooltip together. Only the affected portion of the stack changes on focus.
+local Switcher, WindowList, ReopenButton, LastHidden
+local function LayerWindow(Record, Index)
+	Record.Z = Index
+	Record.Frame.ZIndex = Index
+	if Record.Surface then Record.Surface.ZIndex = Index end
+end
+
+local function HideSwitcher()
+	if not Switcher or not Switcher.Visible then return end
+	ScrollMotion.Stop(WindowList)
+	Switcher.Visible = false
+end
+
+local function FocusWindow(Record)
+	if Record and (Record.Hidden or not Record.Ready) then return end
+	HideSwitcher()
+	local Previous = Windows.Active
+	if Previous == Record then return end
+	Windows.Active = Record
+	if Previous then
+		Previous.Sidebar.HideTip()
+		if Previous.Binding then Previous.Binding:Set(Previous.Binding.Value) end
+		local Field = UserInputService:GetFocusedTextBox()
+		if Field and Field:IsDescendantOf(Previous.Frame) then Field:ReleaseFocus() end
+		if Previous.Blur then Previous.Blur() end
+	end
+	if not Record then return end
+	local Stack = Windows.Stack
+	local Index = table.find(Stack, Record)
+	if Index ~= #Stack then
+		table.remove(Stack, Index)
+		table.insert(Stack, Record)
+		for I = Index, #Stack do LayerWindow(Stack[I], I) end
+	end
+end
+
+local function FocusNext(Except, IncludeMinimized)
+	for I = #Windows.Stack, 1, -1 do
+		local Record = Windows.Stack[I]
+		if Record ~= Except and Record.Ready and not Record.Hidden and (IncludeMinimized or not Record.Minimized) then
+			FocusWindow(Record)
+			return true
+		end
+	end
+	return false
+end
+
+local function AcceptKeys(Record)
+	return Windows.Active == Record and Record.Ready and Record.Frame.Visible and not Record.Hidden and not Record.Minimized
+		and not (Switcher and Switcher.Visible)
+end
+
+local function UpdateReopen()
+	local AnyVisible = false
+	LastHidden = nil
+	for _, Record in ipairs(Windows.Stack) do
+		if Record.Ready and Record.Hidden then
+			if not LastHidden or Record.HiddenAt > LastHidden.HiddenAt then LastHidden = Record end
+		elseif Record.Ready then
+			AnyVisible = true
+		end
+	end
+	local Show = LastHidden and not AnyVisible and (TouchEnabled or #Windows.Stack > 1)
+	if Show and not ReopenButton then
+		ReopenButton = AddThemeObject(SetChildren(SetProps(MakeElement("Button"), {
+			Name = "ReopenButton", Parent = Orion, AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(0, 36),
+			AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 0,
+			Font = Enum.Font.GothamBold, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd,
+			TextColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Text
+		}), {
+			MakeElement("Corner", 0, 7), AddThemeObject(MakeElement("Stroke"), "Stroke"),
+			MakeElement("Padding", 0, 14, 14, 0)
+		}), "Second")
+		ReopenButton.UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		local Limit = Create("UISizeConstraint", {Parent = ReopenButton})
+		local function Fit()
+			Limit.MaxSize = Vector2.new(math.max(1, Orion.AbsoluteSize.X - 16), 36)
+		end
+		Fit()
+		AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), Fit)
+		AddConnection(ClickSignal(ReopenButton), function()
+			if LastHidden then LastHidden.Handle:Restore() end
+		end)
+	end
+	if ReopenButton then
+		ReopenButton.Visible = Show == true
+		if Show then
+			ReopenButton.ZIndex = #Windows.Stack + 2
+			ReopenButton.Text = "Open " .. PlainText(LastHidden.Name)
+		end
+	end
+end
+
+-- One shared, scrollable picker also reaches a window completely obscured
+-- by another window on a small screen. Rows are reused between openings.
+local function ShowSwitcher(Owner, Button)
+	if not Owner.Ready or Owner.Hidden then return end
+	FocusWindow(Owner)
+	local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
+	if not Switcher then
+		Switcher = SetProps(MakeElement("TFrame"), {
+			Name = "WindowSwitcher", Parent = Orion, Visible = false, Size = UDim2.fromScale(1, 1)
+		})
+		local Dismiss = SetProps(MakeElement("Button"), {
+			Name = "Dismiss", Parent = Switcher, Active = true, Size = UDim2.fromScale(1, 1)
+		})
+		AddConnection(ClickSignal(Dismiss), HideSwitcher)
+		local Menu = SetChildren(SetProps(MakeElement("RoundFrame", Theme.Second, 0, 7), {
+			Name = "Menu", Parent = Switcher, Active = true, ZIndex = 2
+		}), {MakeElement("Stroke", Theme.Stroke)})
+		WindowList = SetChildren(SetProps(MakeElement("ScrollFrame", Theme.Divider, 4), {
+			Name = "WindowList", Parent = Menu, Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 1, -10)
+		}), {MakeElement("List")})
+		ScrollMotion.Attach(WindowList)
+		AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), HideSwitcher)
+	end
+	local Area, Count = Orion.AbsoluteSize, 0
+	local Selected = 0
+	for _, Record in ipairs(Windows.Stack) do
+		if Record.Ready then
+			if not Record.Row then
+				local Target = Record
+				local Row = SetProps(MakeElement("Button"), {
+					Parent = WindowList, Name = "WindowRow", Size = UDim2.new(1, -5, 0, 42),
+					LayoutOrder = Record.Index, TextSize = 14, TextColor3 = Theme.Text, BackgroundColor3 = Theme.Stroke,
+					TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd
+				})
+				SetChildren(Row, {MakeElement("Padding", 0, 9, 9, 0), MakeElement("Corner", 0, 5)})
+				AddConnection(ClickSignal(Row), function() Target.Handle:Restore() end)
+				Record.Row = Row
+			end
+			local Row = Record.Row
+			local Label = PlainText(Record.Name)
+			if Record.Handle.Id ~= Record.Name then Label = Label .. " (" .. Record.Handle.Id .. ")" end
+			Row.Text = (Record.Hidden and "Closed  ·  " or Record.Minimized and "Minimized  ·  " or "") .. Label
+			Row.BackgroundTransparency = Record == Owner and 0.35 or 1
+			Row.Font = Record == Owner and Enum.Font.GothamBold or Enum.Font.GothamSemibold
+			if Record.Index < Owner.Index then Selected = Selected + 1 end
+			Count = Count + 1
+		end
+	end
+	local Width = math.max(1, math.min(252, Area.X - 16))
+	local Height = math.max(1, math.min(Count * 42 + 10, Area.Y - 16, 304))
+	local At = Button.AbsolutePosition - Orion.AbsolutePosition
+	local X = math.clamp(At.X + Button.AbsoluteSize.X - Width, 8, math.max(8, Area.X - Width - 8))
+	local Y = math.clamp(At.Y + Button.AbsoluteSize.Y + 3, 8, math.max(8, Area.Y - Height - 8))
+	Switcher.Menu.Position = UDim2.fromOffset(X, Y)
+	Switcher.Menu.Size = UDim2.fromOffset(Width, Height)
+	WindowList.CanvasSize = UDim2.fromOffset(0, Count * 42)
+	Switcher.ZIndex = #Windows.Stack + 3
+	Switcher.Visible = true
+	ScrollMotion.Set(WindowList, math.clamp(Selected * 42 - (Height - 52) / 2, 0, math.max(0, Count * 42 - Height + 10)))
+end
+
+AddConnection(UserInputService.InputBegan, function(Input, Processed)
+	local Kind = Input.UserInputType
+	if Switcher and Switcher.Visible then
+		if Input.KeyCode == Enum.KeyCode.Escape then HideSwitcher() end
+		return
+	end
+	if Kind == Touch or Kind == Enum.UserInputType.MouseButton1 or Kind == Enum.UserInputType.MouseButton2 then
+		local P = Input.Position
+		for I = #Windows.Stack, 1, -1 do
+			local Record = Windows.Stack[I]
+			if Record.Ready and not Record.Hidden and Record.Frame.Visible then
+				local At, Size = Record.Frame.AbsolutePosition, Record.Frame.AbsoluteSize
+				if P.X >= At.X and P.Y >= At.Y and P.X < At.X + Size.X and P.Y < At.Y + Size.Y then
+					FocusWindow(Record)
+					break
+				end
+			end
+		end
+	elseif Input.KeyCode == Enum.KeyCode.RightShift and LastHidden and not Processed and not UserInputService:GetFocusedTextBox() then
+		LastHidden.Handle:Restore()
+	end
+end)
+
+local function MakeSearch(Window, WindowName, Drag, Tabs, Record)
 	local Search = {Open = false, Moving = false}
 	local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
 	local PageTitle = SetProps(MakeElement("Label", "", 14), {
@@ -1297,15 +1507,49 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 	local Minimized, Dead, Serial = false, false, 0
 	local Tweens = {}
 	local Icon = Window.TopBar:FindFirstChildOfClass("ImageLabel")
-	local Left = WindowName.Position.X.Offset
+	local Caption, CaptionWidth
 	local TextService = game:GetService("TextService")
 	local function LayoutHeader()
-		local Right = Minimized and 100 or 150
-		local Space = Window.AbsoluteSize.X - Right - Left
-		Input.TextSize = Window.AbsoluteSize.X < 258 and 12 or 14
-		local Width = TextService:GetTextSize(PlainText(WindowName.Text), 20, WindowName.Font, Vector2.new(5000, 50)).X
+		local W = Window.Size.X.Offset
+		local Multiple = #Windows.Stack > 1
+		local Compact = W < (Multiple and 320 or 278)
+		local Edge = Compact and 32 or 42
+		local Left = Minimized and 14 or Edge + 3
+		local Right = Minimized and 100 or (Compact and 128 or 150)
+		local Narrow = Compact and not Minimized
+		Window.TopBar.WindowControls.Position = UDim2.new(1, Narrow and -80 or -90, 0, 10)
+		ClosedSize = UDim2.fromOffset(Narrow and 36 or 44, 44)
+		ClosedAt = UDim2.new(1, Narrow and -89 or -100, 0, 3)
+		if not Search.Open and not Search.Moving then
+			Bar.Position, Bar.Size = ClosedAt, ClosedSize
+			Toggle.Size = ClosedSize
+		end
+		local ToggleSide, Switch = Window:FindFirstChild("SidebarToggle"), Window:FindFirstChild("WindowButton")
+		if ToggleSide then
+			ToggleSide.Visible = not Minimized
+			ToggleSide.Size = UDim2.fromOffset(Edge, 44)
+			ToggleSide.Position = UDim2.fromOffset(0, 3)
+			Switch.Visible = Multiple
+			Switch.Size = UDim2.fromOffset(Edge, 44)
+			Switch.Position = UDim2.new(1, -Right - Edge + 2, 0, 3)
+		end
+		if Multiple then Right = Right + Edge end
+		if Icon then
+			Icon.Visible = not Compact
+			Icon.Position = UDim2.fromOffset(Left, 15)
+			if Icon.Visible then Left = Left + 25 end
+		end
+		local Start = Minimized and 0 or Edge
+		Drag.Position = UDim2.fromOffset(Start, 0)
+		Drag.Size = UDim2.new(1, -Start - Right + 2, 0, 50)
+		local Space = W - Right - Left
+		Input.TextSize = W < 258 and 12 or 14
+		if Caption ~= WindowName.Text then
+			Caption = WindowName.Text
+			CaptionWidth = TextService:GetTextSize(PlainText(Caption), 20, WindowName.Font, Vector2.new(5000, 50)).X
+		end
+		local Width = CaptionWidth
 		local Stack = not Minimized and Space < Width + 108
-		Drag.Size = UDim2.new(1, Minimized and -98 or -146, 0, 50)
 		WindowName.TextTruncate = Enum.TextTruncate.AtEnd
 		WindowName.Position = UDim2.fromOffset(Left, Stack and 2 or 0)
 		WindowName.Size = UDim2.new(1, -Left - Right, 0, Stack and 25 or 50)
@@ -1315,6 +1559,7 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 		PageTitle.Position = UDim2.fromOffset(X, Stack and 26 or 1)
 		PageTitle.Size = UDim2.new(1, -X - Right, 0, Stack and 19 or 50)
 	end
+	Search.LayoutHeader = LayoutHeader
 	local function FitPanel()
 		if not Search.Open then return end
 		local H = Window.AbsoluteSize.Y - 60
@@ -1338,7 +1583,9 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 		table.clear(Tweens)
 		if Open then
 			Search.Stop()
-			EndTouch()
+			Record.Sidebar.HideTip()
+			EndTouch(Window)
+			Toggle.Size = UDim2.fromOffset(44, 44)
 			Mask.Visible, Dismiss.Visible, Panel.Visible = true, true, true
 			Input.Text = ""
 			FitPanel()
@@ -1351,10 +1598,11 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 			if Dead or Ticket ~= Serial then return end
 			Search.Moving = false
 			if Open then
-				Input:CaptureFocus()
+				if AcceptKeys(Record) then Input:CaptureFocus() end
 				if Search.PlaceMobile then Search.PlaceMobile() end
 			else
 				Mask.Visible, Dismiss.Visible, Panel.Visible = false, false, false
+				LayoutHeader()
 				Input.Text = ""
 				if Search.PlaceMobile then Search.PlaceMobile() end
 				if Destination and not Destination.Removed then Search.Navigate(Destination) end
@@ -1417,7 +1665,7 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 	end)
 	AddConnection(Input.ReturnPressedFromOnScreenKeyboard, Search.Confirm)
 	AddConnection(UserInputService.InputBegan, function(Key, Processed)
-		if Dead or Minimized or not Window.Visible or Key.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		if Dead or Minimized or not AcceptKeys(Record) or not Window.Visible or Key.UserInputType ~= Enum.UserInputType.Keyboard then return end
 		local Code = Key.KeyCode
 		if Search.Open then
 			if Code == Enum.KeyCode.Escape then Change(false)
@@ -1545,7 +1793,9 @@ local function MakeProfile(Parent)
 		end
 		Panel.CanvasSize = UDim2.fromOffset(0, Top)
 	end
-	AddConnection(Panel:GetPropertyChangedSignal("AbsoluteSize"), Layout)
+	AddConnection(Panel:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if Panel.Visible then Layout() end
+	end)
 	Layout()
 
 	local function Set(Key, Value)
@@ -1647,7 +1897,7 @@ end
 
 -- Only the contents of this viewport move. All tabs retain their own controls,
 -- layout and scrolling frame, including while the profile is on screen.
-local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Search)
+local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Search, Record)
 	local Viewport = SetProps(MakeElement("TFrame"), {
 		Name = "ContentViewport", Parent = Window, ClipsDescendants = true,
 		Size = UDim2.new(1, -SidebarWidth, 1, -50),
@@ -1695,13 +1945,12 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Sea
 		end
 		local Tab = Page.Tab
 		local Alpha = Selected and 0 or 0.4
+		Tab.ActiveIndicator.Visible = Selected
 		Tab.Title.Font = Selected and Enum.Font.GothamBlack or Enum.Font.GothamSemibold
 		if Instant then
 			Tab.Ico.ImageTransparency = Alpha
-			Tab.Title.TextTransparency = Alpha
 		else
 			TweenService:Create(Tab.Ico, HighlightInfo, {ImageTransparency = Alpha}):Play()
-			TweenService:Create(Tab.Title, HighlightInfo, {TextTransparency = Alpha}):Play()
 		end
 	end
 
@@ -1723,7 +1972,7 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Sea
 		Search.Stop()
 		Busy = true
 		Shield.Visible = true
-		EndTouch()
+		EndTouch(Window)
 		local Focus = UserInputService:GetFocusedTextBox()
 		if Focus and Focus:IsDescendantOf(Layer) then Focus:ReleaseFocus() end
 		if Showing then
@@ -1807,7 +2056,8 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Sea
 				Highlight(Page, true, true)
 			end
 		end
-		AddConnection(ClickSignal(Tab), function()
+		AddConnection(ClickSignal(Tab), function(Input)
+			if Record.Sidebar.Consume(Input) then return end
 			if Disposed or Desired == Page or not Window.Visible or not Sidebar.Visible then return end
 			Pending = nil
 			LastTab, Desired = Page, Page
@@ -1820,13 +2070,535 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Sea
 	return Viewport, Layer, RegisterTab
 end
 
-function OrionLib:MakeWindow(WindowConfig)
-	local Minimized = false
-	local Loaded = false
-	local UIHidden = false
+-- Both buttons use local line art so they also work before the optional
+-- icon pack arrives. Keep a generous hit target around each small glyph.
+local function HeaderButton(Window, Name)
+	local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
+	local Button = SetProps(MakeElement("Button"), {
+		Parent = Window, Name = Name, Size = UDim2.fromOffset(42, 44), Active = true, ZIndex = 4
+	})
+	local function Outline(X, Y, W, H, Fill)
+		return SetChildren(SetProps(MakeElement("RoundFrame", Theme.Main, 0, 2), {
+			Parent = Button, Position = UDim2.new(0.5, X, 0.5, Y),
+			Size = UDim2.fromOffset(W, H), BackgroundTransparency = Fill and 0 or 1
+		}), {MakeElement("Stroke", Theme.Text, 1.5)})
+	end
+	if Name == "SidebarToggle" then
+		local Box = Outline(-8, -7, 16, 14)
+		SetProps(MakeElement("Frame", Theme.Text), {
+			Parent = Box, Name = "Rail", Size = UDim2.new(0, 2, 1, 0), Position = UDim2.fromOffset(5, 0)
+		})
+	else
+		Outline(-8, -8, 12, 12)
+		Outline(-4, -4, 12, 12, true)
+	end
+	return Button
+end
 
+local function MakeSidebar(Record, Sidebar, Tabs, Viewport, Initial)
+	local Window, Theme = Record.Frame, OrionLib.Themes[OrionLib.SelectedTheme]
+	local Rail = {Collapsed = Initial == true}
+	local Blend = Create("NumberValue", {
+		Name = "SidebarProgress", Parent = Sidebar, Value = Rail.Collapsed and 1 or 0
+	})
+	local Button = HeaderButton(Window, "SidebarToggle")
+	local Switch = HeaderButton(Window, "WindowButton")
+	Switch.Visible = false
+	local Tip = SetChildren(SetProps(MakeElement("Label", "", 13), {
+		Name = "TabTooltip", Parent = Window, ZIndex = 7, Visible = false, RichText = false,
+		Font = Enum.Font.GothamSemibold, TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = true, TextTruncate = Enum.TextTruncate.AtEnd, BackgroundColor3 = Theme.Second, BackgroundTransparency = 0
+	}), {MakeElement("Corner", 0, 7), MakeElement("Stroke", Theme.Stroke), MakeElement("Padding", 0, 8, 8, 0)})
+	Tip.UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	local TextService = game:GetService("TextService")
+	local ActiveTip, Press, Suppressed
+	local Rows, Footer = {}, {}
+	local Width, Height, Expanded, Motion, LastProgress
+	for _, Label in ipairs(Sidebar.Footer:GetChildren()) do
+		if Label:IsA("TextLabel") and Label.Visible then
+			table.insert(Footer, {Label = Label, Alpha = Label.TextTransparency})
+			Label.TextTruncate = Enum.TextTruncate.AtEnd
+		end
+	end
+
+	function Rail.HideTip()
+		Tip.Visible = false
+		Press, ActiveTip = nil, nil
+	end
+	local function ShowTip(Tab)
+		if not Rail.Collapsed or Motion or Record.Hidden or Record.Minimized or Record.Search.Open then return end
+		local Name = PlainText(Tab.Title.Text)
+		local At = Tab.AbsolutePosition - Window.AbsolutePosition
+		local Size = TextService:GetTextSize(Name, 13, Tip.Font, Vector2.new(math.max(1, Width - 92), Height))
+		local W = math.max(1, math.min(Width - 70, Size.X + 22))
+		local H = math.max(32, math.min(Height - 10, Size.Y + 14))
+		Tip.Text, Tip.Size = Name, UDim2.fromOffset(W, H)
+		Tip.Position = UDim2.fromOffset(60, math.clamp(At.Y + (Tab.AbsoluteSize.Y - H) / 2, 5, math.max(5, Height - H - 5)))
+		ActiveTip, Tip.Visible = Tab, true
+	end
+	AddConnection(Tabs:GetPropertyChangedSignal("CanvasPosition"), Rail.HideTip)
+	AddConnection(Window:GetPropertyChangedSignal("Visible"), Rail.HideTip)
+	if TouchEnabled then
+		AddConnection(UserInputService.InputChanged, function(Input)
+			if not Press or Press.Input ~= Input then return end
+			local Delta = Input.Position - Press.Start
+			if math.abs(Delta.X) > 8 or math.abs(Delta.Y) > 8 then Rail.HideTip() end
+		end)
+		AddConnection(UserInputService.InputEnded, function(Input)
+			if Press and Press.Input == Input then Rail.HideTip() end
+		end)
+	end
+	function Rail.Consume(Input)
+		if Input and Suppressed == Input then
+			Suppressed = nil
+			return true
+		end
+		return false
+	end
+
+	local function Paint(Row, P, Move, Fade)
+		local Tab = Row.Tab
+		local Alpha = Tab.Ico.ImageTransparency
+		Tab.Title.TextTransparency = Alpha + (1 - Alpha) * Fade
+		Tab.Title.Visible = Fade < 1
+		Tab.Ico.Position = UDim2.new(0, 10 + 7 * Move, 0.5, 0)
+		if Row.Initial then
+			Row.Initial.Visible = P > 0
+			Row.Initial.TextTransparency = 1 - (1 - Alpha) * Move
+			Row.Initial.Position = Tab.Ico.Position
+		end
+	end
+	local function Draw()
+		if not Width then return end
+		local P = Blend.Value
+		-- Fade labels before narrowing the clip rect. Icons and the content
+		-- boundary follow the same value even when the direction reverses.
+		local Fade = math.min(1, P / 0.2)
+		local Move = math.max(0, (P - 0.2) / 0.8)
+		local W = math.floor(Expanded + (52 - Expanded) * Move + 0.5)
+		Sidebar.Size = UDim2.fromOffset(W, Height - 50)
+		Viewport.Position = UDim2.fromOffset(W, 50)
+		Viewport.Size = UDim2.fromOffset(Width - W, Height - 50)
+		if LastProgress == P then return end
+		LastProgress = P
+		Button.Frame.Rail.Position = UDim2.fromOffset(5 - 2 * Move, 0)
+		for _, Item in ipairs(Footer) do
+			Item.Label.TextTransparency = Item.Alpha + (1 - Item.Alpha) * Fade
+			Item.Label.Visible = Fade < 1
+		end
+		for _, Row in pairs(Rows) do Paint(Row, P, Move, Fade) end
+	end
+	function Rail.Fit(W, H)
+		if W == Width and H == Height then return end
+		Rail.HideTip()
+		Width, Height = W, H
+		Expanded = math.max(52, math.min(150, math.floor(W * 0.30)))
+		Draw()
+	end
+	function Rail.Register(Tab)
+		local Row = {Tab = Tab}
+		Rows[Tab] = Row
+		SetProps(MakeElement("RoundFrame", Theme.Text, 0, 1), {
+			Parent = Tab, Name = "ActiveIndicator", Visible = false,
+			Position = UDim2.new(0, 2, 0.5, -9), Size = UDim2.fromOffset(2, 18)
+		})
+		if Tab.Ico.Image == "" then
+			local Letter = PlainText(Tab.Title.Text):match("^.[\128-\191]*") or "•"
+			Row.Initial = SetProps(MakeElement("Label", Letter:upper(), 15), {
+				Parent = Tab, Name = "Initial", RichText = false, Font = Enum.Font.GothamBold,
+				TextXAlignment = Enum.TextXAlignment.Center, Size = Tab.Ico.Size, AnchorPoint = Tab.Ico.AnchorPoint
+			})
+		end
+		local function Refresh()
+			local P = Blend.Value
+			Paint(Row, P, math.max(0, (P - 0.2) / 0.8), math.min(1, P / 0.2))
+		end
+		Refresh()
+		AddConnection(Tab.Ico:GetPropertyChangedSignal("ImageTransparency"), Refresh)
+		AddConnection(Tab.MouseEnter, function()
+			if UserInputService:GetLastInputType() ~= Touch then ShowTip(Tab) end
+		end)
+		AddConnection(Tab.MouseLeave, function()
+			if ActiveTip == Tab and not Press then Rail.HideTip() end
+		end)
+		if TouchEnabled then
+			AddConnection(Tab.InputBegan, function(Input)
+				if not Rail.Collapsed or Input.UserInputType ~= Touch then return end
+				local Token = {Start = Input.Position, Input = Input}
+				Press, Suppressed = Token, nil
+				task.delay(0.46, function()
+					if Press ~= Token or not Tab.Parent or Input.UserInputState == Enum.UserInputState.End or Input.UserInputState == Enum.UserInputState.Cancel then return end
+					ShowTip(Tab)
+					if ActiveTip == Tab then Suppressed = Input end
+				end)
+			end)
+		end
+		AddConnection(Tab.Destroying, function()
+			if ActiveTip == Tab then Rail.HideTip() end
+			Rows[Tab] = nil
+		end)
+	end
+	function Rail.Set(Collapsed)
+		Collapsed = Collapsed == true
+		if Rail.Collapsed == Collapsed then return end
+		Rail.HideTip()
+		Rail.Collapsed = Collapsed
+		if Motion then Motion:Cancel() end
+		local Target = Collapsed and 1 or 0
+		if Record.Hidden or Record.Minimized then
+			Motion = nil
+			Blend.Value = Target
+			return
+		end
+		local Next = TweenService:Create(Blend, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {Value = Target})
+		Motion = Next
+		Next.Completed:Once(function()
+			if Motion == Next then Motion = nil end
+		end)
+		Next:Play()
+	end
+	AddConnection(Blend:GetPropertyChangedSignal("Value"), Draw)
+	AddConnection(ClickSignal(Button), function() Rail.Set(not Rail.Collapsed) end)
+	AddConnection(ClickSignal(Switch), function() ShowSwitcher(Record, Switch) end)
+	AddConnection(Window.Destroying, function()
+		Press = nil
+		if Motion then Motion:Cancel() end
+	end)
+	return Rail
+end
+
+-- Only fade through a full-window compositing surface while opening or
+-- closing. Steady-state scrolling keeps the original page-sized surfaces.
+local function WindowMotion(Record)
+	local Window = Record.Frame
+	-- Sink presses in empty space so a covered control cannot receive them.
+	SetProps(MakeElement("Button"), {
+		Name = "WindowBackground", Parent = Window, Size = UDim2.fromScale(1, 1),
+		Selectable = false, Active = true, ZIndex = 0
+	})
+	local Blocker = SetProps(MakeElement("Button"), {
+		Name = "TransitionShield", Parent = Window, Size = UDim2.fromScale(1, 1),
+		Selectable = false, Active = true, ZIndex = 11, Visible = false
+	})
+	local Progress = Create("NumberValue", {Name = "WindowProgress", Parent = Window, Value = 1})
+	local Scale = Create("UIScale", {Parent = Window, Scale = 1})
+	local Current, From, Goal, Motion, Dead
+	local function Draw(Rect)
+		Current = Rect
+		local Size = UDim2.fromOffset(Rect.W, Rect.H)
+		local At = UDim2.fromOffset(Rect.X, Rect.Y)
+		Window.Size = Size
+		if (Motion and From.Fade ~= Goal.Fade) or Record.Surface then
+			if not Record.Surface then
+				Record.Surface = Create("CanvasGroup", {
+					Name = "WindowTransition", Parent = Orion, BackgroundTransparency = 1,
+					BorderSizePixel = 0, GroupTransparency = Rect.Fade, ZIndex = Record.Z,
+					Size = Size, Position = At
+				})
+				Window.Parent = Record.Surface
+			end
+			local Surface = Record.Surface
+			Surface.Position, Surface.Size, Surface.GroupTransparency = At, Size, Rect.Fade
+			Scale.Scale = 1 - 0.055 * Rect.Fade
+			Window.Position = UDim2.fromScale(0.0275 * Rect.Fade, 0.0275 * Rect.Fade)
+		else
+			Window.Position = At
+		end
+	end
+	local function Finish()
+		if Dead then return end
+		Motion = nil
+		Blocker.Visible = false
+		Window.Visible = not Record.Hidden
+		if Record.Surface then
+			Window.Parent = Orion
+			Scale.Scale = 1
+			Record.Surface:Destroy()
+			Record.Surface = nil
+		end
+		Draw(Goal)
+		Record.ShowBody(not Record.Minimized)
+		-- Keep the outgoing window above the one it is revealing until the
+		-- transition finishes. A new pointer selection always takes priority.
+		if Windows.Active == Record then
+			if Record.Hidden then
+				if not FocusNext(Record, true) then FocusWindow(nil) end
+			elseif Record.Minimized then
+				FocusNext(Record, false)
+			end
+		end
+	end
+	local function Step()
+		if Dead or not Motion then return end
+		local P = Progress.Value
+		local function Mix(A, B) return A + (B - A) * P end
+		Draw({
+			X = Mix(From.X, Goal.X), Y = Mix(From.Y, Goal.Y),
+			W = Mix(From.W, Goal.W), H = Mix(From.H, Goal.H),
+			Fade = Mix(From.Fade, Goal.Fade)
+		})
+	end
+	AddConnection(Progress:GetPropertyChangedSignal("Value"), Step)
+	AddConnection(Window.Destroying, function()
+		Dead = true
+		if Motion then Motion:Cancel() end
+	end)
+	function Record.SyncPosition(X, Y)
+		Current.X, Current.Y = X, Y
+	end
+	function Record.Settle()
+		if not Motion then return end
+		Motion:Cancel()
+		Finish()
+	end
+	function Record.Move(Rect, Animate)
+		if Dead then return end
+		if Motion then Motion:Cancel() end
+		Motion = nil
+		Goal = Rect
+		Goal.Fade = Record.Hidden and 1 or 0
+		if not Current or not Animate then
+			Finish()
+			return
+		end
+		From = Current
+		Progress.Value = 0
+		Blocker.Visible = Record.Hidden or Record.Minimized
+		Blocker.Position = UDim2.fromOffset(0, Record.Hidden and 0 or 50)
+		if not Record.Minimized then Record.ShowBody(true) end
+		local Fade = Goal.Fade ~= From.Fade
+		local Info = TweenInfo.new(Fade and 0.2 or 0.29, Enum.EasingStyle.Quart,
+			Record.Hidden and Enum.EasingDirection.In or Enum.EasingDirection.Out)
+		local Next = TweenService:Create(Progress, Info, {Value = 1})
+		Motion = Next
+		Next.Completed:Once(function(State)
+			if Motion == Next and State == Enum.PlaybackState.Completed then Finish() end
+		end)
+		-- Set up the first composited frame before exposing the window.
+		if Fade then Draw(From) end
+		Window.Visible = true
+		Next:Play()
+	end
+end
+
+local function ManageWindow(Record, Config, Title, Drag, Sidebar, Line, Viewport, Mini, Close)
+	local Window, Search, Rail = Record.Frame, Record.Search, Record.Sidebar
+	local Handle = Record.Handle
+	local RequestedW, RequestedH = 615, 344
+	local Width, Height, X, Y, SearchTop
+	local Shift = ((Record.Index - 1) % 7) * 26
+	local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
+	local Grip = SetProps(MakeElement("Button"), {
+		Name = "ResizeGrip", Parent = Window, AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.fromScale(1, 1), Size = UDim2.fromOffset(TouchEnabled and 28 or 20, TouchEnabled and 28 or 20),
+		Active = true, ZIndex = 6
+	})
+	for I = 1, 2 do
+		SetProps(MakeElement("RoundFrame", Theme.TextDark, 0, 1), {
+			Parent = Grip, Rotation = -45, AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 0.2,
+			Position = UDim2.new(1, -5 - I * 3, 1, -5 - I * 3), Size = UDim2.fromOffset(I * 6, 2)
+		})
+	end
+	if TouchEnabled then
+		for _, Button in ipairs({Mini, Close}) do
+			local Left = Button == Mini
+			Button.Size = UDim2.new(0.5, 8, 1, 14)
+			Button.Position = UDim2.new(Left and 0 or 0.5, Left and -8 or 0, 0, -7)
+			Button:FindFirstChildOfClass("ImageLabel").Position = UDim2.fromOffset(Left and 17 or 9, 13)
+		end
+	end
+	function Record.ShowBody(Show)
+		Sidebar.Visible, Viewport.Visible, Line.Visible = Show, Show, Show
+		Grip.Visible = Show and not Record.Minimized
+	end
+	WindowMotion(Record)
+
+	local function Bounds(Value, Area, Size)
+		return math.floor(math.clamp(Value, 8, math.max(8, Area - Size - 8)))
+	end
+	local function Target()
+		local Area = Orion.AbsoluteSize
+		local W, H = Width, Height
+		if Record.Minimized then
+			W = math.min(W, math.max(220, Title.TextBounds.X + (Config.ShowIcon and 182 or 157) + (#Windows.Stack > 1 and 42 or 0)))
+			H = math.min(H, 50)
+		end
+		local Left, Top = Bounds(X, Area.X, W), Bounds(Y, Area.Y, H)
+		if TouchEnabled and not Record.Minimized then
+			local Field = UserInputService:GetFocusedTextBox()
+			local Keyboard = UserInputService.OnScreenKeyboardVisible and Field and Field:IsDescendantOf(Window)
+			if Search.Open or Search.Moving then
+				-- The keyboard may dismiss before a tapped result's Activated.
+				if Search.Open and Keyboard then
+					local Available = Area.Y - UserInputService.OnScreenKeyboardSize.Y
+					SearchTop = math.max(4, math.min(SearchTop or Top, Available - math.min(H, 184) - 8))
+				end
+				Top = SearchTop or Top
+			else
+				SearchTop = nil
+				if Keyboard then
+					local Bottom = Field.AbsolutePosition.Y - Window.AbsolutePosition.Y + Field.AbsoluteSize.Y
+					Top = math.min(Top, Area.Y - UserInputService.OnScreenKeyboardSize.Y - Bottom - 8)
+				end
+			end
+		end
+		return {X = Left, Y = math.floor(Top), W = W, H = H}
+	end
+	local function Fit()
+		local Area = Orion.AbsoluteSize
+		Width = math.max(1, math.min(Area.X - 16, RequestedW))
+		Height = math.max(1, math.min(Area.Y - 16, RequestedH))
+		if not Record.Placed then
+			X, Y = (Area.X - Width) / 2 + Shift, (Area.Y - Height) / 2 + Shift
+		end
+		SearchTop = nil
+		Rail.Fit(Width, Height)
+		Record.Move(Target(), false)
+	end
+	local function PlaceMobile()
+		if not Record.Ready or Record.Hidden or Record.Minimized or Windows.Active ~= Record then return end
+		local Rect = Target()
+		if Rect.Y ~= Window.Position.Y.Offset and not Record.Surface then Record.Move(Rect, false) end
+	end
+	if TouchEnabled then
+		Search.PlaceMobile = PlaceMobile
+		function Record.Blur()
+			-- A search can stay open behind another window. Only its keyboard
+			-- offset belongs to the previous focus, so keep the query intact.
+			SearchTop = nil
+			if Record.Hidden or Record.Minimized or Record.Surface then return end
+			local Top = Bounds(Y, Orion.AbsoluteSize.Y, Height)
+			if Window.Position.Y.Offset ~= Top then Record.Move(Target(), false) end
+		end
+		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardVisible"), PlaceMobile)
+		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardSize"), PlaceMobile)
+	end
+	AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), Fit)
+
+	local function Begin()
+		FocusWindow(Record)
+		Record.Settle()
+		Rail.HideTip()
+		return Window.Position.X.Offset, Window.Position.Y.Offset
+	end
+	local Start, OriginX, OriginY, StartW, StartH
+	AddDragInput(Drag, function(Input)
+		OriginX, OriginY = Begin()
+		Start = Input.Position
+	end, function(Input)
+		if Record.Hidden then return false end
+		local Field = UserInputService:GetFocusedTextBox()
+		if Field and Field:IsDescendantOf(Window) then return end
+		local Delta = Input.Position - Start
+		X, Y, Record.Placed = OriginX + Delta.X, OriginY + Delta.Y, true
+		local Rect = Target()
+		X, Y = Rect.X, Rect.Y
+		Window.Position = UDim2.fromOffset(X, Y)
+		Record.SyncPosition(X, Y)
+	end)
+	AddDragInput(Grip, function(Input)
+		X, Y = Begin()
+		Start, StartW, StartH = Input.Position, Width, Height
+		ScrollMotion.StopUnder(Window)
+	end, function(Input)
+		if Record.Hidden or Record.Minimized then return false end
+		local Delta = Input.Position - Start
+		local Area = Orion.AbsoluteSize
+		local MaxW, MaxH = math.max(1, Area.X - X - 8), math.max(1, Area.Y - Y - 8)
+		RequestedW = math.clamp(StartW + Delta.X, math.min(300, MaxW), MaxW)
+		RequestedH = math.clamp(StartH + Delta.Y, math.min(190, MaxH), MaxH)
+		Record.Placed = true
+		Fit()
+	end)
+
+	local function PauseInput()
+		EndTouch(Window)
+		Rail.HideTip()
+		if Record.Binding then Record.Binding:Set(Record.Binding.Value) end
+		ScrollMotion.StopUnder(Window)
+		local Field = UserInputService:GetFocusedTextBox()
+		if Field and Field:IsDescendantOf(Window) then Field:ReleaseFocus() end
+	end
+	local function SetMini(Value)
+		Record.Minimized = Value
+		Grip.Visible = false
+		Mini.Ico.Image = Value and "rbxassetid://7072720870" or "rbxassetid://7072719338"
+		Search.Minimize(Value)
+	end
+	function Handle:Minimize()
+		if not Record.Ready or Record.Hidden or Record.Minimized then return end
+		PauseInput()
+		SetMini(true)
+		Record.Move(Target(), true)
+		SiaCall("window", "minimise")
+	end
+	function Handle:Restore()
+		if not Record.Ready then return self end
+		local Changed = Record.Minimized or Record.Hidden
+		Record.Hidden = false
+		FocusWindow(Record)
+		if Changed then
+			SetMini(false)
+			Record.Move(Target(), true)
+			UpdateReopen()
+			SiaCall("window", "restore")
+		end
+		return self
+	end
+	Handle.Focus = Handle.Restore
+	function Handle:Close()
+		if not Record.Ready or Record.Hidden then return end
+		PauseInput()
+		Record.Hidden = true
+		Windows.CloseCount = (Windows.CloseCount or 0) + 1
+		Record.HiddenAt = Windows.CloseCount
+		Search.Stop()
+		if Search.Open or Search.Moving then Search.Minimize(true) end
+		Record.Move(Target(), true)
+		UpdateReopen()
+		SiaCall("window", "minimise")
+		if #Windows.Stack == 1 then
+			OrionLib:MakeNotification({
+				Name = "Interface Hidden",
+				Content = TouchEnabled and "Tap the button at the top of the screen to reopen the interface" or "Tap RightShift to reopen the interface",
+				Time = 5
+			})
+		end
+		Config.CloseCallback()
+	end
+	function Handle:SetSidebarCollapsed(Collapsed)
+		Rail.Set(Collapsed)
+	end
+	function Handle:IsSidebarCollapsed()
+		return Rail.Collapsed
+	end
+	AddConnection(ClickSignal(Close), function() Handle:Close() end)
+	AddConnection(ClickSignal(Mini), function()
+		if Record.Minimized then Handle:Restore() else Handle:Minimize() end
+	end)
+	function Record.Open()
+		Record.Ready = true
+		Record.Hidden = false
+		FocusWindow(Record)
+		NotificationHolder.ZIndex = #Windows.Stack + 1
+		for _, Other in ipairs(Windows.Stack) do
+			if Other.Ready then Other.Search.LayoutHeader() end
+		end
+		Record.Move(Target(), true)
+		UpdateReopen()
+	end
+	Record.Hidden = true
+	Record.HiddenAt = 0
+	LayerWindow(Record, Record.Index)
+	Fit()
+	return TouchEnabled and PlaceMobile or nil
+end
+
+function OrionLib:MakeWindow(WindowConfig)
 	WindowConfig = WindowConfig or {}
 	WindowConfig.Name = WindowConfig.Name or "Orion Library"
+	local Id = WindowId(WindowConfig)
+	if Windows.ById[Id] then return Windows.ById[Id].Handle:Restore() end
 	WindowConfig.ConfigFolder = WindowConfig.ConfigFolder or WindowConfig.Name
 	WindowConfig.SaveConfig = WindowConfig.SaveConfig or false
 	WindowConfig.HidePremium = WindowConfig.HidePremium or false
@@ -1838,8 +2610,8 @@ function OrionLib:MakeWindow(WindowConfig)
 	WindowConfig.ShowIcon = WindowConfig.ShowIcon or false
 	WindowConfig.Icon = WindowConfig.Icon or "rbxassetid://8834748103"
 	WindowConfig.IntroIcon = WindowConfig.IntroIcon or "rbxassetid://8834748103"
-	OrionLib.Folder = WindowConfig.ConfigFolder
-	OrionLib.SaveCfg = WindowConfig.SaveConfig
+	local Record = ConfigureWindow(Id, WindowConfig)
+	local TabFunction = Record.Handle
 
 	SiaStart(WindowConfig.Name)
 
@@ -1885,6 +2657,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	})
 
 	local DragPoint = SetProps(MakeElement("TFrame"), {
+		Name = "DragPoint",
 		Size = UDim2.new(1, 0, 0, 50)
 	})
 
@@ -1897,6 +2670,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	})
 
 	local WindowStuff = AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 10), {
+		Name = "Sidebar", ClipsDescendants = true,
 		Size = UDim2.new(0, 150, 1, -50),
 		Position = UDim2.new(0, 0, 0, 50)
 	}), {
@@ -1914,6 +2688,7 @@ function OrionLib:MakeWindow(WindowConfig)
 		}), "Stroke"), 
 		TabHolder,
 		SetChildren(SetProps(MakeElement("TFrame"), {
+			Name = "Footer",
 			Size = UDim2.new(1, 0, 0, 50),
 			Position = UDim2.new(0, 0, 1, -50)
 		}), {
@@ -1971,7 +2746,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	}), "Stroke")
 
 	local MainWindow = AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 10), {
-		Parent = Orion,
+		Parent = Orion, Name = "MainWindow", Active = true, Visible = false,
 		Position = UDim2.new(0.5, -307, 0.5, -172),
 		Size = UDim2.new(0, 615, 0, 344),
 		ClipsDescendants = true
@@ -1990,6 +2765,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			WindowName,
 			WindowTopBarLine,
 			AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 7), {
+				Name = "WindowControls",
 				Size = UDim2.new(0, 70, 0, 30),
 				Position = UDim2.new(1, -90, 0, 10)
 			}), {
@@ -2015,201 +2791,18 @@ function OrionLib:MakeWindow(WindowConfig)
 		WindowIcon.Parent = MainWindow.TopBar
 	end	
 
-	local SidebarWidth = 150
-	local Search = MakeSearch(MainWindow, WindowName, DragPoint, TabHolder)
-	local Viewport, Layer, RegisterTab = MakePages(MainWindow, WindowStuff, ProfileButton, ProfileRing, SidebarWidth, Search)
-	local FitMobile, PlaceMobile
-	if TouchEnabled then
-		-- Use the original dimensions when they fit. Keep the text at its native size.
-		local Width, Height, X, Y, SizeTween, SearchTop
-		-- Enlarge the transparent hit areas without moving the two original icons.
-		for _, Button in ipairs({MinimizeBtn, CloseBtn}) do
-			local Left = Button == MinimizeBtn
-			Button.Size = UDim2.new(0.5, 8, 1, 14)
-			Button.Position = UDim2.new(Left and 0 or 0.5, Left and -8 or 0, 0, -7)
-			Button:FindFirstChildOfClass("ImageLabel").Position = UDim2.fromOffset(Left and 17 or 9, 13)
-		end
-
-		PlaceMobile = function()
-			local Area = Orion.AbsoluteSize
-			local Left = math.clamp(X or (Area.X - Width) / 2, 8, math.max(8, Area.X - Width - 8))
-			local Top = math.clamp(Y or (Area.Y - Height) / 2, 8, math.max(8, Area.Y - Height - 8))
-			local Field = UserInputService:GetFocusedTextBox()
-			if Search.Open or Search.Moving then
-				-- Keep the pressed row under the finger if the keyboard dismisses
-				-- before Activated fires. Restore the window once the bar closes.
-				if Search.Open and UserInputService.OnScreenKeyboardVisible and Field then
-					local Available = Area.Y - UserInputService.OnScreenKeyboardSize.Y
-					SearchTop = math.max(4, math.min(SearchTop or Top, Available - math.min(Height, 184) - 8))
-				end
-				Top = SearchTop or Top
-			else
-				SearchTop = nil
-				if UserInputService.OnScreenKeyboardVisible and Field and Field:IsDescendantOf(MainWindow) then
-					local Bottom = Field.AbsolutePosition.Y - MainWindow.AbsolutePosition.Y + Field.AbsoluteSize.Y
-					Top = math.min(Top, Area.Y - UserInputService.OnScreenKeyboardSize.Y - Bottom - 8)
-				end
-			end
-			MainWindow.Position = UDim2.fromOffset(math.floor(Left), math.floor(Top))
-		end
-
-		Search.PlaceMobile = PlaceMobile
-
-		FitMobile = function(Animate)
-			SearchTop = nil
-			local Area = Orion.AbsoluteSize
-			Width = math.clamp(Area.X - 16, 1, 615)
-			Height = math.clamp(Area.Y - 16, 1, 344)
-			SidebarWidth = math.min(150, math.floor(Width * 0.30))
-			WindowStuff.Size = UDim2.new(0, SidebarWidth, 1, -50)
-			Viewport.Size = UDim2.new(1, -SidebarWidth, 1, -50)
-			Viewport.Position = UDim2.fromOffset(SidebarWidth, 50)
-			if Minimized then
-				Width = math.min(Width, WindowName.TextBounds.X + (WindowConfig.ShowIcon and 165 or 140))
-				Height = math.min(Height, 50)
-			end
-			if SizeTween then
-				SizeTween:Cancel()
-				SizeTween = nil
-			end
-			if Animate then
-				X, Y = MainWindow.Position.X.Offset, MainWindow.Position.Y.Offset
-			end
-			local Size = UDim2.fromOffset(Width, Height)
-			if Animate then
-				SizeTween = TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = Size})
-				SizeTween:Play()
-			else
-				MainWindow.Size = Size
-			end
-			PlaceMobile()
-		end
-
-		AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), function()
-			X, Y = nil, nil
-			FitMobile()
-		end)
-		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardVisible"), PlaceMobile)
-		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardSize"), PlaceMobile)
-		FitMobile()
-
-		local Start, Origin
-		AddDragInput(DragPoint, function(Input)
-			Start, Origin = Input.Position, MainWindow.Position
-		end, function(Input)
-			if UserInputService:GetFocusedTextBox() then return end
-			local Delta = Input.Position - Start
-			X, Y = Origin.X.Offset + Delta.X, Origin.Y.Offset + Delta.Y
-			PlaceMobile()
-		end)
-	else
-		AddDraggingFunctionality(DragPoint, MainWindow)
-	end
-
-	local ReopenButton
-	local function ShowReopenButton()
-		if not ReopenButton then
-			ReopenButton = AddThemeObject(SetChildren(SetProps(MakeElement("Button"), {
-				Name = "ReopenButton",
-				Parent = Orion,
-				AnchorPoint = Vector2.new(0.5, 0),
-				Position = UDim2.new(0.5, 0, 0, 8),
-				Size = UDim2.new(0, 0, 0, 32),
-				AutomaticSize = Enum.AutomaticSize.X,
-				BackgroundTransparency = 0,
-				Font = Enum.Font.GothamBold,
-				RichText = true,
-				Text = "Open " .. WindowConfig.Name,
-				TextColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Text,
-				TextSize = 14
-			}), {
-				MakeElement("Corner", 0, 7),
-				AddThemeObject(MakeElement("Stroke"), "Stroke"),
-				MakeElement("Padding", 0, 14, 14, 0)
-			}), "Second")
-			ReopenButton.UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			local Limit = Create("UISizeConstraint", {Parent = ReopenButton})
-			ReopenButton.TextTruncate = Enum.TextTruncate.AtEnd
-			local function FitReopen()
-				Limit.MaxSize = Vector2.new(math.max(1, Orion.AbsoluteSize.X - 16), 32)
-			end
-			AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), FitReopen)
-			FitReopen()
-
-			AddConnection(ClickSignal(ReopenButton), function()
-				SiaCall("window", "restore")
-				MainWindow.Visible = true
-			end)
-		end
-		ReopenButton.Visible = true
-	end
-
-	AddConnection(MainWindow:GetPropertyChangedSignal("Visible"), function()
-		if MainWindow.Visible then
-			UIHidden = false
-			if ReopenButton then
-				ReopenButton.Visible = false
-			end
-		end
-	end)
-
-	AddConnection(ClickSignal(CloseBtn), function()
-		EndTouch()
-		MainWindow.Visible = false
-		UIHidden = true
-		if UserInputService.TouchEnabled then
-			ShowReopenButton()
-		end
-		SiaCall("window", "minimise")
-		OrionLib:MakeNotification({
-			Name = "Interface Hidden",
-			Content = UserInputService.TouchEnabled and "Tap the button at the top of the screen to reopen the interface" or "Tap RightShift to reopen the interface",
-			Time = 5
-		})
-		WindowConfig.CloseCallback()
-	end)
-
-	AddConnection(UserInputService.InputBegan, function(Input)
-		if Input.KeyCode == Enum.KeyCode.RightShift and UIHidden then
-			if not MainWindow.Visible then SiaCall("window", "restore") end
-			MainWindow.Visible = true
-		end
-	end)
-
-	AddConnection(ClickSignal(MinimizeBtn), function()
-		SiaCall("window", Minimized and "restore" or "minimise")
-		EndTouch()
-		Minimized = not Minimized
-		Search.Minimize(Minimized)
-		if FitMobile then FitMobile(true) end
-		if not Minimized then
-			if not TouchEnabled then
-				TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 615, 0, 344)}):Play()
-			end
-			MinimizeBtn.Ico.Image = "rbxassetid://7072719338"
-			wait(.02)
-			if Minimized then return end
-			MainWindow.ClipsDescendants = false
-			WindowStuff.Visible = true
-			WindowTopBarLine.Visible = true
-		else
-			MainWindow.ClipsDescendants = true
-			WindowTopBarLine.Visible = false
-			MinimizeBtn.Ico.Image = "rbxassetid://7072720870"
-
-			if not TouchEnabled then
-				TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, WindowName.TextBounds.X + 140, 0, 50)}):Play()
-			end
-			wait(0.1)
-			if not Minimized then return end
-			WindowStuff.Visible = false	
-		end
-	end)
+	Record.Frame = MainWindow
+	GestureRoots[MainWindow] = Record
+	local Search = MakeSearch(MainWindow, WindowName, DragPoint, TabHolder, Record)
+	Record.Search = Search
+	local Viewport, Layer, RegisterTab = MakePages(MainWindow, WindowStuff, ProfileButton, ProfileRing, 150, Search, Record)
+	Record.Sidebar = MakeSidebar(Record, WindowStuff, TabHolder, Viewport, WindowConfig.SidebarCollapsed)
+	local PlaceMobile = ManageWindow(Record, WindowConfig, WindowName, DragPoint, WindowStuff, WindowTopBarLine, Viewport, MinimizeBtn, CloseBtn)
 
 	local function LoadSequence()
 		MainWindow.Visible = false
 		local LoadSequenceLogo = SetProps(MakeElement("Image", WindowConfig.IntroIcon), {
-			Parent = Orion,
+			Parent = Orion, ZIndex = #Windows.Stack + 1,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, 0, 0.4, 0),
 			Size = UDim2.new(0, 28, 0, 28),
@@ -2218,7 +2811,7 @@ function OrionLib:MakeWindow(WindowConfig)
 		})
 
 		local LoadSequenceText = SetProps(MakeElement("Label", WindowConfig.IntroText, 14), {
-			Parent = Orion,
+			Parent = Orion, ZIndex = #Windows.Stack + 1,
 			Size = UDim2.new(1, 0, 1, 0),
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, 19, 0.5, 0),
@@ -2234,17 +2827,10 @@ function OrionLib:MakeWindow(WindowConfig)
 		TweenService:Create(LoadSequenceText, TweenInfo.new(.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
 		wait(2)
 		TweenService:Create(LoadSequenceText, TweenInfo.new(.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {TextTransparency = 1}):Play()
-		MainWindow.Visible = true
 		LoadSequenceLogo:Destroy()
 		LoadSequenceText:Destroy()
 	end 
 
-	if WindowConfig.IntroEnabled then
-		LoadSequence()
-	end	
-	SiaCall("window", "open")
-
-	local TabFunction = {}
 	function TabFunction:MakeTab(TabConfig)
 		TabConfig = TabConfig or {}
 		TabConfig.Name = TabConfig.Name or "Tab"
@@ -2275,8 +2861,8 @@ function OrionLib:MakeWindow(WindowConfig)
 			}), "Text")
 		})
 
+		TabFrame.Title.TextTruncate = Enum.TextTruncate.AtEnd
 		if TouchEnabled then
-			TabFrame.Title.TextTruncate = Enum.TextTruncate.AtEnd
 			TabFrame.Size = UDim2.new(1, 0, 0, 38)
 		end
 		if GetIcon(TabConfig.Icon) ~= nil then
@@ -2298,10 +2884,10 @@ function OrionLib:MakeWindow(WindowConfig)
 			Container.CanvasSize = UDim2.new(0, 0, 0, Container.UIListLayout.AbsoluteContentSize.Y + 30)
 		end)
 
+		Record.Sidebar.Register(TabFrame)
 		local TabEntry = RegisterTab(Container, TabFrame, SiaTab, TabConfig)
 
 		local function FitTitle(Label, Right)
-			if not TouchEnabled then return end
 			Label.TextTruncate = Enum.TextTruncate.AtEnd
 			Label.Size = UDim2.new(1, -12 - Right, Label.Size.Y.Scale, Label.Size.Y.Offset)
 		end
@@ -2361,17 +2947,11 @@ function OrionLib:MakeWindow(WindowConfig)
 					Note.Describe(ParagraphFrame.Content.Text)
 				end)
 				FitTitle(ParagraphFrame.Title, 8)
-				if TouchEnabled then
-					ParagraphFrame.Content.AutomaticSize = Enum.AutomaticSize.Y
-					AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("AbsoluteSize"), function()
-						ParagraphFrame.Size = UDim2.new(1, 0, 0, ParagraphFrame.Content.AbsoluteSize.Y + 35)
-					end)
-				else
-					AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("Text"), function()
-						ParagraphFrame.Content.Size = UDim2.new(1, -24, 0, ParagraphFrame.Content.TextBounds.Y)
-						ParagraphFrame.Size = UDim2.new(1, 0, 0, ParagraphFrame.Content.TextBounds.Y + 35)
-					end)
-				end
+				ParagraphFrame.Content.AutomaticSize = Enum.AutomaticSize.Y
+				AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("AbsoluteSize"), function()
+					local H = ParagraphFrame.Content.AbsoluteSize.Y + 35
+					if ParagraphFrame.Size.Y.Offset ~= H then ParagraphFrame.Size = UDim2.new(1, 0, 0, H) end
+				end)
 
 				ParagraphFrame.Content.Text = Content
 
@@ -2517,7 +3097,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				AddConnection(ClickSignal(Click), function()
 					TweenService:Create(ToggleFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
-					SaveCfg(game.GameId)
+					SaveCfg(Record)
 					SiaUsed(Sia, Toggle.Value and "off" or "on", Toggle.Value and 0 or 1)
 					Toggle:Set(not Toggle.Value)
 				end)
@@ -2527,7 +3107,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end)
 
 				if ToggleConfig.Flag then
-					OrionLib.Flags[ToggleConfig.Flag] = Toggle
+					RegisterFlag(Record, ToggleConfig.Flag, Toggle)
 				end	
 				return Toggle
 			end  
@@ -2607,7 +3187,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 				local function Seek(Input)
 					local SizeScale = math.clamp((Input.Position.X - SliderBar.AbsolutePosition.X) / math.max(1, SliderBar.AbsoluteSize.X), 0, 1)
-					SaveCfg(game.GameId)
+					SaveCfg(Record)
 					Slider:Set(SliderConfig.Min + ((SliderConfig.Max - SliderConfig.Min) * SizeScale))
 				end
 				AddDragInput(Hit, function(Input)
@@ -2655,7 +3235,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				Slider:Set(Slider.Value)
 				if SliderConfig.Flag then				
-					OrionLib.Flags[SliderConfig.Flag] = Slider
+					RegisterFlag(Record, SliderConfig.Flag, Slider)
 				end
 				return Slider
 			end  
@@ -2734,13 +3314,11 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				ScrollMotion.Attach(DropdownContainer)
 				local DropEntry = Search.Index("Dropdown", DropdownFrame, DropdownFrame.F.Content, Location, nil, DropdownConfig)
-				if TouchEnabled then
-					DropdownFrame.F.Content.Size = UDim2.new(0.5, -12, 1, 0)
-					DropdownFrame.F.Selected.Size = UDim2.new(0.5, -44, 1, 0)
-					DropdownFrame.F.Selected.Position = UDim2.new(0.5, 4, 0, 0)
-					DropdownFrame.F.Content.TextTruncate = Enum.TextTruncate.AtEnd
-					DropdownFrame.F.Selected.TextTruncate = Enum.TextTruncate.AtEnd
-				end
+				DropdownFrame.F.Content.Size = UDim2.new(0.5, -12, 1, 0)
+				DropdownFrame.F.Selected.Size = UDim2.new(0.5, -44, 1, 0)
+				DropdownFrame.F.Selected.Position = UDim2.new(0.5, 4, 0, 0)
+				DropdownFrame.F.Content.TextTruncate = Enum.TextTruncate.AtEnd
+				DropdownFrame.F.Selected.TextTruncate = Enum.TextTruncate.AtEnd
 				AddConnection(DropdownList:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 					DropdownContainer.CanvasSize = UDim2.new(0, 0, 0, DropdownList.AbsoluteContentSize.Y)
 				end)  
@@ -2764,7 +3342,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 						AddConnection(ClickSignal(OptionBtn), function()
 							SiaUsed(Sia, "pick", ((table.find(Dropdown.Options, Option) or 1) - 1) / math.max(#Dropdown.Options - 1, 1))
-							SaveCfg(game.GameId)
+							SaveCfg(Record)
 							Dropdown:Set(Option)
 						end)
 
@@ -2834,7 +3412,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				Dropdown:Refresh(Dropdown.Options, false)
 				Dropdown:Set(Dropdown.Value)
 				if DropdownConfig.Flag then				
-					OrionLib.Flags[DropdownConfig.Flag] = Dropdown
+					RegisterFlag(Record, DropdownConfig.Flag, Dropdown)
 				end
 				return Dropdown
 			end
@@ -2912,6 +3490,8 @@ function OrionLib:MakeWindow(WindowConfig)
 						return
 					end
 					if Bind.Binding then return end
+					if Record.Binding then Record.Binding:Set(Record.Binding.Value) end
+					Record.Binding = Bind
 					Bind.Binding = true
 					BindBox.Value.Text = ""
 				end)
@@ -2921,7 +3501,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 
 				AddConnection(UserInputService.InputBegan, function(Input)
-					if Search.Open or Search.Moving or UserInputService:GetFocusedTextBox() then return end
+					if not AcceptKeys(Record) or Search.Open or Search.Moving or UserInputService:GetFocusedTextBox() then return end
 					if IsBound(Input) and not Bind.Binding then
 						SiaUsed(Sia, "press")
 						if BindConfig.Hold then
@@ -2945,7 +3525,7 @@ function OrionLib:MakeWindow(WindowConfig)
 						Key = Key or Bind.Value
 						SiaUsed(Sia, "bind")
 						Bind:Set(Key)
-						SaveCfg(game.GameId)
+						SaveCfg(Record)
 					end
 				end)
 
@@ -2975,6 +3555,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end)
 
 				function Bind:Set(Key)
+					if Record.Binding == self then Record.Binding = nil end
 					Bind.Binding = false
 					Bind.Value = Key or Bind.Value
 					Bind.Value = Bind.Value.Name or Bind.Value
@@ -2983,7 +3564,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				Bind:Set(BindConfig.Default)
 				if BindConfig.Flag then				
-					OrionLib.Flags[BindConfig.Flag] = Bind
+					RegisterFlag(Record, BindConfig.Flag, Bind)
 				end
 				return Bind
 			end  
@@ -3038,10 +3619,10 @@ function OrionLib:MakeWindow(WindowConfig)
 				}), "Second")
 
 				Search.Index("Textbox", TextboxFrame, TextboxFrame.Content, Location, nil, TextboxConfig)
+				TextboxActual.ClipsDescendants = true
+				TextboxFrame.Content.TextTruncate = Enum.TextTruncate.AtEnd
+				TextboxFrame.Content.Size = UDim2.new(0.5, -16, 1, 0)
 				if TouchEnabled then
-					TextboxActual.ClipsDescendants = true
-					TextboxFrame.Content.TextTruncate = Enum.TextTruncate.AtEnd
-					TextboxFrame.Content.Size = UDim2.new(0.5, -16, 1, 0)
 					local function FitField()
 						local Max = math.max(1, math.floor(TextboxFrame.AbsoluteSize.X / 2) - 12)
 						TextContainer.Size = UDim2.fromOffset(math.min(Max, math.max(52, TextboxActual.TextBounds.X + 16)), 24)
@@ -3054,8 +3635,13 @@ function OrionLib:MakeWindow(WindowConfig)
 					end)
 					FitField()
 				else
+					local Limit = Create("UISizeConstraint", {Parent = TextContainer})
+					local function FitField()
+						Limit.MaxSize = Vector2.new(math.max(1, math.floor(TextboxFrame.AbsoluteSize.X / 2) - 12), 24)
+					end
+					FitField()
+					AddConnection(TextboxFrame:GetPropertyChangedSignal("AbsoluteSize"), FitField)
 					AddConnection(TextboxActual:GetPropertyChangedSignal("Text"), function()
-						--TextContainer.Size = UDim2.new(0, TextboxActual.TextBounds.X + 16, 0, 24)
 						TweenService:Create(TextContainer, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, TextboxActual.TextBounds.X + 16, 0, 24)}):Play()
 					end)
 				end
@@ -3196,7 +3782,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				Search.Index("Colorpicker", ColorpickerFrame, ColorpickerFrame.F.Content, Location, nil, ColorpickerConfig)
 				FitTitle(ColorpickerFrame.F.Content, 44)
 				AddConnection(ClickSignal(Click), function()
-					EndTouch()
+					EndTouch(MainWindow)
 					Colorpicker.Toggled = not Colorpicker.Toggled
 					TweenService:Create(ColorpickerFrame,TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{Size = Colorpicker.Toggled and UDim2.new(1, 0, 0, 148) or UDim2.new(1, 0, 0, 38)}):Play()
 					Color.Visible = Colorpicker.Toggled
@@ -3208,7 +3794,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					ColorpickerBox.BackgroundColor3 = Color3.fromHSV(ColorH, ColorS, ColorV)
 					Color.BackgroundColor3 = Color3.fromHSV(ColorH, 1, 1)
 					Colorpicker.Value = ColorpickerBox.BackgroundColor3
-					SaveCfg(game.GameId)
+					SaveCfg(Record)
 					SiaCallback(Sia, ColorpickerConfig.Callback, ColorpickerBox.BackgroundColor3)
 				end
 
@@ -3252,7 +3838,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				Colorpicker:Set(Colorpicker.Value)
 				if ColorpickerConfig.Flag then				
-					OrionLib.Flags[ColorpickerConfig.Flag] = Colorpicker
+					RegisterFlag(Record, ColorpickerConfig.Flag, Colorpicker)
 				end
 				return Colorpicker
 			end  
@@ -3362,14 +3948,17 @@ function OrionLib:MakeWindow(WindowConfig)
 		return ElementFunction   
 	end  
 	
-	OrionLib:MakeNotification({
-		Name = "UI Library Upgrade",
-		Content = "New UI Library Available at sirius.menu/discord and sirius.menu/rayfield",
-		Time = 5
-	})
-	
-
-	
+	if WindowConfig.IntroEnabled then LoadSequence() end
+	if not OrionLib:IsRunning() then return TabFunction end
+	Record.Open()
+	SiaCall("window", "open")
+	if Record.Index == 1 then
+		OrionLib:MakeNotification({
+			Name = "UI Library Upgrade",
+			Content = "New UI Library Available at sirius.menu/discord and sirius.menu/rayfield",
+			Time = 5
+		})
+	end
 	return TabFunction
 end   
 
