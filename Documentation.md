@@ -1,309 +1,311 @@
 # Orion Library
-This documentation is for the stable release of Orion Library.
+
+The [classic-mobile branch](https://github.com/alfhans988/Orion/tree/classic-mobile) keeps Orion’s original dark-gray window and sidebar. Touch support turns on automatically when the library loads on a touch-enabled device.
+
+[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [Mobile controls](#mobile-controls)
 
 ## Booting the Library
+
+### Updating an existing script
+
+If your script already uses the legacy loader, replace its first Orion line with the one below. Use it only in a runtime that supports both functions. It downloads and runs the current code from this branch.
+
 ```lua
-local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/jensonhirst/Orion/main/source')))()
+local OrionLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source"))()
 ```
 
+For a Roblox Studio LocalScript, use the module setup below.
 
+### Roblox Studio quick start
+
+1. In **StarterPlayer → StarterPlayerScripts**, create a **ModuleScript** named `Orion`. Replace its contents with the [raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source).
+2. Create a **LocalScript** beside it and paste the complete example below.
+3. In Studio’s [Device Simulator](https://create.roblox.com/docs/studio/device-simulator), select a touch-enabled phone or tablet before pressing **Play**. Orion checks `TouchEnabled` once at startup. On touch devices it uses `PlayerGui`. The original desktop path uses `CoreGui` and can fail in a standard desktop playtest.
+
+```lua
+local OrionLib = require(script.Parent:WaitForChild("Orion"))
+
+local Window = OrionLib:MakeWindow({
+    Name = "Orion",
+    IntroEnabled = false,
+    SaveConfig = false
+})
+local Tab = Window:MakeTab({Name = "General"})
+local Status = Tab:AddLabel("Volume")
+Tab:AddSlider({
+    Name = "Volume",
+    Min = 0,
+    Max = 100,
+    Default = 50,
+    Increment = 1,
+    ValueName = "%",
+    Callback = function(value)
+        Status:Set("Volume " .. value .. "%")
+    end
+})
+
+OrionLib:Init()
+```
+
+Tap the slider near the right edge. The label should change from **Volume 50%** to a higher value. This example updates the label only.
+
+## Mobile controls
+
+The window uses its original 615 × 344 size when it fits. On smaller screens it narrows the sidebar and fits the window inside the safe area. Rotating the device recenters the window.
+
+| Action | Touch gesture |
+| --- | --- |
+| Move the window | Drag the title bar away from the minimize and close buttons. |
+| Minimize or restore | Tap the minus button, then tap the restore icon in the same spot. |
+| Hide or reopen | Tap **×**, then tap **Open Orion** at the top of the screen. The button uses your window name. A keyboard can also reopen it with **Right Shift**. |
+| Navigate | Tap a tab. Swipe vertically in the sidebar or the current page to scroll each one independently. |
+| Use a slider | Tap the track to jump to a value or drag sideways to adjust it. Start with a vertical swipe to scroll the page without changing the value. |
+| Pick a color | Tap the row to expand it. Drag the vertical hue strip, then drag inside the color square to adjust saturation and brightness. |
+| Enter text | Tap the row to focus the field. The window shifts to keep it above the on-screen keyboard. Press Return or tap away to submit. |
+| Run a shortcut | Tap the keybind row once, or press and hold it when `Hold = true`. A touch leaves the assigned key unchanged. |
 
 ## Usage Analytics
-Orion counts which parts of a window are used, as Rayfield does. Names of players and anything typed are never sent. What is sent: https://sirius.menu/privacy
 
-Set this before booting the library to turn it off:
+Orion disables usage analytics in Studio. In other supported environments it can load the SIA analytics client. See the [Sirius privacy information](https://sirius.menu/privacy). If your runtime provides `getgenv`, you can disable analytics before loading Orion.
+
 ```lua
 getgenv().ORION_ANALYTICS = false
 ```
 
-
-
 ## Creating a Window
-```lua
-local Window = OrionLib:MakeWindow({Name = "Title of the library", HidePremium = false, SaveConfig = true, ConfigFolder = "OrionTest"})
 
---[[
-Name = <string> - The name of the UI.
-HidePremium = <bool> - Whether or not the user details shows Premium status or not.
-SaveConfig = <bool> - Toggles the config saving in the UI.
-ConfigFolder = <string> - The name of the folder where the configs are saved.
-IntroEnabled = <bool> - Whether or not to show the intro animation.
-IntroText = <string> - Text to show in the intro animation.
-IntroIcon = <string> - URL to the image you want to use in the intro animation.
-Icon = <string> - URL to the image you want displayed on the window.
-CloseCallback = <function> - Function to execute when the window is closed.
-]]
+The examples below build on each other. Start with one of the loading methods above. If you used the Studio quick start, keep its `require` line and replace the rest with the examples you want. Call `OrionLib:Init()` once after adding your controls.
+
+```lua
+local Window = OrionLib:MakeWindow({
+    Name = "Orion",
+    HidePremium = false,
+    ShowIcon = true,
+    Icon = "rbxassetid://8834748103",
+    IntroEnabled = false,
+    IntroText = "Orion",
+    IntroIcon = "rbxassetid://8834748103",
+    SaveConfig = false,
+    ConfigFolder = "OrionTest",
+    CloseCallback = function()
+        print("Window hidden")
+    end
+})
 ```
 
-
+- `Name` sets the title and the mobile reopen button text.
+- `ShowIcon` displays `Icon` beside the title. `HidePremium` adjusts the profile label layout.
+- `IntroEnabled` controls the opening animation. Set `IntroText` and `IntroIcon` to customize it.
+- `CloseCallback` runs when the close button hides the window.
+- `SaveConfig` and `ConfigFolder` control [file-based settings](#saving-settings).
 
 ## Creating a Tab
+
 ```lua
 local Tab = Window:MakeTab({
-	Name = "Tab 1",
-	Icon = "rbxassetid://4483345998",
-	PremiumOnly = false
+    Name = "General",
+    Icon = "rbxassetid://4483345998",
+    PremiumOnly = false
 })
-
---[[
-Name = <string> - The name of the tab.
-Icon = <string> - The icon of the tab.
-PremiumOnly = <bool> - Makes the tab accessible to Sirus Premium users only.
-]]
 ```
+
+Keep `PremiumOnly = false` for an interactive tab. Setting it to `true` disables the tab’s controls in this version.
+
 ## Creating a Section
-```lua
-local Section = Tab:AddSection({
-	Name = "Section"
-})
 
---[[
-Name = <string> - The name of the section.
-]]
+```lua
+local Section = Tab:AddSection({Name = "Preferences"})
 ```
-You can add elements to sections the same way you would add them to a tab normally.
+
+Use `Section` in place of `Tab` in any control example to group it under the section heading.
 
 ## Notifying the user
+
 ```lua
 OrionLib:MakeNotification({
-	Name = "Title!",
-	Content = "Notification content... what will it say??",
-	Image = "rbxassetid://4483345998",
-	Time = 5
+    Name = "Ready",
+    Content = "Your preferences are ready.",
+    Image = "rbxassetid://4483345998",
+    Time = 5
 })
-
---[[
-Title = <string> - The title of the notification.
-Content = <string> - The content of the notification.
-Image = <string> - The icon of the notification.
-Time = <number> - The duration of the notfication.
-]]
 ```
 
-
+`Name` sets the title. `Time` is measured in seconds.
 
 ## Creating a Button
+
 ```lua
-Tab:AddButton({
-	Name = "Button!",
-	Callback = function()
-      		print("button pressed")
-  	end    
+local Button = Tab:AddButton({
+    Name = "Preview",
+    Callback = function()
+        print("Preview pressed")
+    end
 })
-
---[[
-Name = <string> - The name of the button.
-Callback = <function> - The function of the button.
-]]
+Button:Set("Preview settings")
 ```
-
 
 ## Creating a Checkbox toggle
+
 ```lua
-Tab:AddToggle({
-	Name = "This is a toggle!",
-	Default = false,
-	Callback = function(Value)
-		print(Value)
-	end    
+local Toggle = Tab:AddToggle({
+    Name = "Show alerts",
+    Default = false,
+    Callback = function(enabled)
+        print("Alerts", enabled)
+    end
 })
-
---[[
-Name = <string> - The name of the toggle.
-Default = <bool> - The default value of the toggle.
-Callback = <function> - The function of the toggle.
-]]
+Toggle:Set(true)
 ```
 
-### Changing the value of an existing Toggle
-```lua
-CoolToggle:Set(true)
-```
-
-
+Toggles, sliders, color pickers and dropdowns with a valid default call their callbacks during creation. Use the callback argument for the initial value.
 
 ## Creating a Color Picker
+
 ```lua
-Tab:AddColorpicker({
-	Name = "Colorpicker",
-	Default = Color3.fromRGB(255, 0, 0),
-	Callback = function(Value)
-		print(Value)
-	end	  
+local ColorPicker = Tab:AddColorpicker({
+    Name = "Accent",
+    Default = Color3.fromRGB(255, 0, 0),
+    Callback = function(color)
+        print(color)
+    end
 })
-
---[[
-Name = <string> - The name of the colorpicker.
-Default = <color3> - The default value of the colorpicker.
-Callback = <function> - The function of the colorpicker.
-]]
+ColorPicker:Set(Color3.fromRGB(255, 255, 255))
 ```
-
-### Setting the color picker's value
-```lua
-ColorPicker:Set(Color3.fromRGB(255,255,255))
-```
-
 
 ## Creating a Slider
+
 ```lua
-Tab:AddSlider({
-	Name = "Slider",
-	Min = 0,
-	Max = 20,
-	Default = 5,
-	Color = Color3.fromRGB(255,255,255),
-	Increment = 1,
-	ValueName = "bananas",
-	Callback = function(Value)
-		print(Value)
-	end    
+local Slider = Tab:AddSlider({
+    Name = "Volume",
+    Min = 0,
+    Max = 100,
+    Default = 50,
+    Color = Color3.fromRGB(9, 149, 98),
+    Increment = 5,
+    ValueName = "%",
+    Callback = function(value)
+        print(value)
+    end
 })
-
---[[
-Name = <string> - The name of the slider.
-Min = <number> - The minimal value of the slider.
-Max = <number> - The maxium value of the slider.
-Increment = <number> - How much the slider will change value when dragging.
-Default = <number> - The default value of the slider.
-ValueName = <string> - The text after the value number.
-Callback = <function> - The function of the slider.
-]]
+Slider:Set(75)
 ```
 
-### Change Slider Value
-```lua
-Slider:Set(2)
-```
-Make sure you make your slider a variable (local CoolSlider = Tab:AddSlider...) for this to work.
-
+Use a positive `Increment` to set the step size. `ValueName` adds a suffix to the displayed number.
 
 ## Creating a Label
-```lua
-Tab:AddLabel("Label")
-```
 
-### Changing the value of an existing label
 ```lua
-CoolLabel:Set("Label New!")
+local Label = Tab:AddLabel("Status")
+Label:Set("Ready")
 ```
-
 
 ## Creating a Paragraph
+
 ```lua
-Tab:AddParagraph("Paragraph","Paragraph Content")
+local Paragraph = Tab:AddParagraph("Volume", "Tap the slider to set a value.")
+Paragraph:Set("Volume", "Swipe vertically to scroll the page.")
 ```
 
-### Changing an existing paragraph
-```lua
-CoolParagraph:Set("Paragraph New!", "New Paragraph Content!")
-```
-
+Pass a single string to `Paragraph:Set()` to update only the body.
 
 ## Creating an Adaptive Input
+
 ```lua
 Tab:AddTextbox({
-	Name = "Textbox",
-	Default = "default box input",
-	TextDisappear = true,
-	Callback = function(Value)
-		print(Value)
-	end	  
+    Name = "Display name",
+    Default = "",
+    TextDisappear = true,
+    Callback = function(text)
+        print(text)
+    end
 })
-
---[[
-Name = <string> - The name of the textbox.
-Default = <string> - The default value of the textbox.
-TextDisappear = <bool> - Makes the text disappear in the textbox after losing focus.
-Callback = <function> - The function of the textbox.
-]]
 ```
 
+The callback receives the text when the field loses focus. With `TextDisappear = true`, the field clears after the callback returns.
 
 ## Creating a Keybind
+
+```lua
+local Bind = Tab:AddBind({
+    Name = "Preview",
+    Default = Enum.KeyCode.E,
+    Hold = false,
+    Callback = function()
+        print("Preview")
+    end
+})
+Bind:Set(Enum.KeyCode.P)
+```
+
+After `Bind:Set()`, pressing **P** or tapping the row runs the callback. To receive a press and release instead, set `Hold = true`.
+
 ```lua
 Tab:AddBind({
-	Name = "Bind",
-	Default = Enum.KeyCode.E,
-	Hold = false,
-	Callback = function()
-		print("press")
-	end    
+    Name = "Hold to preview",
+    Default = Enum.KeyCode.H,
+    Hold = true,
+    Callback = function(pressed)
+        print(pressed and "Preview started" or "Preview ended")
+    end
 })
-
---[[
-Name = <string> - The name of the bind.
-Default = <keycode> - The default value of the bind.
-Hold = <bool> - Makes the bind work like: Holding the key > The bind returns true, Not holding the key > Bind returns false.
-Callback = <function> - The function of the bind.
-]]
 ```
 
-### Chaning the value of a bind
-```lua
-Bind:Set(Enum.KeyCode.E)
-```
-
+A held shortcut sends `true` on press and `false` on release or touch cancellation.
 
 ## Creating a Dropdown menu
+
 ```lua
-Tab:AddDropdown({
-	Name = "Dropdown",
-	Default = "1",
-	Options = {"1", "2"},
-	Callback = function(Value)
-		print(Value)
-	end    
+local Dropdown = Tab:AddDropdown({
+    Name = "Size",
+    Default = "Small",
+    Options = {"Small", "Medium"},
+    Callback = function(choice)
+        print(choice)
+    end
 })
-
---[[
-Name = <string> - The name of the dropdown.
-Default = <string> - The default value of the dropdown.
-Options = <table> - The options in the dropdown.
-Callback = <function> - The function of the dropdown.
-]]
+Dropdown:Refresh({"Large"}, false)
+Dropdown:Set("Large")
 ```
 
-### Adding a set of new Dropdown buttons to an existing menu
+Use `false` to append new choices and `true` to replace the list. After replacing the choices, select a value from the new list.
+
 ```lua
-Dropdown:Refresh(List<table>,true)
+Dropdown:Refresh({"Compact", "Wide"}, true)
+Dropdown:Set("Compact")
 ```
 
-The above boolean value "true" is whether or not the current buttons will be deleted.
-### Selecting a dropdown option
+## How flags work
+
+A unique `Flag` lets you read a control through `OrionLib.Flags`. Toggles, sliders, dropdowns, binds and color pickers support flags.
+
 ```lua
-Dropdown:Set("dropdown option")
+Tab:AddToggle({
+    Name = "Show tips",
+    Default = true,
+    Flag = "showTips",
+    Save = true
+})
+print(OrionLib.Flags["showTips"].Value)
 ```
 
-# Finishing your script (REQUIRED)
-The below function needs to be added at the end of your code.
+## Saving settings
+
+Flags work in memory with `SaveConfig = false`. Keep this setting in a standard Studio LocalScript because the original file-based configuration needs external file APIs.
+
+In a runtime that supplies those APIs, set `SaveConfig = true` and `ConfigFolder` on the window. Give each saved control a unique `Flag` and set `Save = true`. Orion uses the game ID as the configuration filename.
+
+## Finishing your script
+
+Call this after registering the controls so Orion can apply saved values to the matching flags.
+
 ```lua
 OrionLib:Init()
 ```
 
-### How flags work.
-The flags feature in the ui may be confusing for some people. It serves the purpose of being the ID of an element in the config file, and makes accessing the value of an element anywhere in the code possible.
-Below in an example of using flags.
-```lua
-Tab1:AddToggle({
-    Name = "Toggle",
-    Default = true,
-    Save = true,
-    Flag = "toggle"
-})
-
-print(OrionLib.Flags["toggle"].Value) -- prints the value of the toggle.
-```
-Flags only work with the toggle, slider, dropdown, bind, and colorpicker.
-
-### Making your interface work with configs.
-In order to make your interface use the configs function you first need to add the `SaveConfig` and `ConfigFolder` arguments to your window function. The explanation of these arguments in above.
-Then you need to add the `Flag` and `Save` values to every toggle, slider, dropdown, bind, and colorpicker you want to include in the config file.
-The `Flag = <string>` argument is the ID of an element in the config file.
-The `Save = <bool>` argument includes the element in the config file.
-Config files are made for every game the library is launched in.
-
 ## Destroying the Interface
+
+Call this only when you want to remove the interface. To hide it temporarily, use the close button.
+
 ```lua
 OrionLib:Destroy()
 ```
