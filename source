@@ -5,6 +5,12 @@ local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local LocalPlayer = game:GetService("Players").LocalPlayer
 local HttpService = game:GetService("HttpService")
+local TouchEnabled = UserInputService.TouchEnabled
+local Touch = Enum.UserInputType.Touch
+
+local function ClickSignal(Button)
+	return TouchEnabled and Button.Activated or Button.MouseButton1Click
+end
 
 local OrionLib = {
 	Elements = {},
@@ -154,7 +160,12 @@ end
 
 local Orion = Instance.new("ScreenGui")
 Orion.Name = "Orion"
-if syn and syn.protect_gui then
+if TouchEnabled then
+	Orion.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+	Orion.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+	Orion.ResetOnSpawn = false
+	Orion.Parent = LocalPlayer:WaitForChild("PlayerGui")
+elseif syn and syn.protect_gui then
 	syn.protect_gui(Orion)
 	Orion.Parent = game:GetService("CoreGui")
 else
@@ -193,29 +204,51 @@ task.spawn(function()
 	SiaCall("window", "close")
 end)
 
+-- A gesture owns one finger until it ends, even when it moves outside the control.
+local CancelTouch
+local function EndTouch()
+	if CancelTouch then CancelTouch() end
+end
+if TouchEnabled then
+	AddConnection(UserInputService.WindowFocusReleased, EndTouch)
+	AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), EndTouch)
+	AddConnection(Orion.Destroying, EndTouch)
+end
+
 -- Follows the mouse or one finger from a press on Object until it is let go, wherever that happens.
 -- Moved can return false to give up on the current press.
-local function AddDragInput(Object, Began, Moved, Ended)
-	local Held
+local function AddDragInput(Object, Began, Moved, Ended, TouchOnly)
+	local Held, StateChanged
+	if TouchEnabled then Object.Active = true end
 
-	local function Release()
+	local function Release(Cancelled)
+		local Input = Held
 		Held = nil
+		if StateChanged then
+			StateChanged:Disconnect()
+			StateChanged, CancelTouch = nil, nil
+		end
 		if Ended then
-			Ended()
+			Ended(Input, Cancelled)
 		end
 	end
 
 	AddConnection(Object.InputBegan, function(Input)
-		if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
+		if Input.UserInputType ~= Touch and (TouchOnly or Input.UserInputType ~= Enum.UserInputType.MouseButton1) then
 			return
 		end
-		if Held then
-			if Held.UserInputType == Enum.UserInputType.Touch and Held.UserInputState ~= Enum.UserInputState.End and Held.UserInputState ~= Enum.UserInputState.Cancel then
-				return
-			end
-			Release()
-		end
+		if CancelTouch then return end
+		if Held then Release(true) end
 		Held = Input
+		if Input.UserInputType == Touch then
+			CancelTouch = function() Release(true) end
+			StateChanged = Input:GetPropertyChangedSignal("UserInputState"):Connect(function()
+				local State = Input.UserInputState
+				if Held == Input and (State == Enum.UserInputState.Cancel or State == Enum.UserInputState.End) then
+					Release(State == Enum.UserInputState.Cancel)
+				end
+			end)
+		end
 		Began(Input)
 	end)
 
@@ -225,15 +258,15 @@ local function AddDragInput(Object, Began, Moved, Ended)
 		if Held.UserInputType == Enum.UserInputType.MouseButton1 then
 			Follows = Input.UserInputType == Enum.UserInputType.MouseMovement
 		end
-		if Follows and Moved(Input) == false then
-			Release()
+		if Follows and Moved and Moved(Input) == false then
+			Release(true)
 		end
 	end)
 
 	AddConnection(UserInputService.InputEnded, function(Input)
 		if not Held then return end
 		if Input == Held or (Held.UserInputType == Enum.UserInputType.MouseButton1 and Input.UserInputType == Enum.UserInputType.MouseButton1) then
-			Release()
+			Release(Input.UserInputState == Enum.UserInputState.Cancel)
 		end
 	end)
 end
@@ -475,6 +508,10 @@ CreateElement("ScrollFrame", function(Color, Width)
 		ScrollBarThickness = Width,
 		CanvasSize = UDim2.new(0, 0, 0, 0)
 	})
+	if TouchEnabled then
+		ScrollFrame.Active = true
+		ScrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+	end
 	return ScrollFrame
 end)
 
@@ -528,6 +565,15 @@ local NotificationHolder = SetProps(SetChildren(MakeElement("TFrame"), {
 	AnchorPoint = Vector2.new(1, 1),
 	Parent = Orion
 })
+
+if TouchEnabled then
+	local function FitNotifications()
+		local Width = math.max(1, math.min(300, Orion.AbsoluteSize.X - 32))
+		NotificationHolder.Size = UDim2.new(0, Width, 1, -25)
+	end
+	AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), FitNotifications)
+	FitNotifications()
+end
 
 function OrionLib:MakeNotification(NotificationConfig)
 	spawn(function()
@@ -791,7 +837,88 @@ function OrionLib:MakeWindow(WindowConfig)
 		WindowIcon.Parent = MainWindow.TopBar
 	end	
 
-	AddDraggingFunctionality(DragPoint, MainWindow)
+	local SidebarWidth = 150
+	local FitMobile, PlaceMobile
+	if TouchEnabled then
+		-- Use the original dimensions when they fit. Keep the text at its native size.
+		local Width, Height, X, Y, SizeTween
+		WindowName.Size = UDim2.new(1, WindowConfig.ShowIcon and -150 or -125, 2, 0)
+		WindowName.TextTruncate = Enum.TextTruncate.AtEnd
+		DragPoint.Size = UDim2.new(1, -98, 0, 50)
+
+		-- Enlarge the transparent hit areas without moving the two original icons.
+		for _, Button in ipairs({MinimizeBtn, CloseBtn}) do
+			local Left = Button == MinimizeBtn
+			Button.Size = UDim2.new(0.5, 8, 1, 14)
+			Button.Position = UDim2.new(Left and 0 or 0.5, Left and -8 or 0, 0, -7)
+			Button:FindFirstChildOfClass("ImageLabel").Position = UDim2.fromOffset(Left and 17 or 9, 13)
+		end
+
+		PlaceMobile = function()
+			local Area = Orion.AbsoluteSize
+			local Left = math.clamp(X or (Area.X - Width) / 2, 8, math.max(8, Area.X - Width - 8))
+			local Top = math.clamp(Y or (Area.Y - Height) / 2, 8, math.max(8, Area.Y - Height - 8))
+			local Field = UserInputService:GetFocusedTextBox()
+			if UserInputService.OnScreenKeyboardVisible and Field and Field:IsDescendantOf(MainWindow) then
+				local Bottom = Field.AbsolutePosition.Y - MainWindow.AbsolutePosition.Y + Field.AbsoluteSize.Y
+				Top = math.min(Top, Area.Y - UserInputService.OnScreenKeyboardSize.Y - Bottom - 8)
+			end
+			MainWindow.Position = UDim2.fromOffset(math.floor(Left), math.floor(Top))
+		end
+
+		FitMobile = function(Animate)
+			local Area = Orion.AbsoluteSize
+			Width = math.clamp(Area.X - 16, 1, 615)
+			Height = math.clamp(Area.Y - 16, 1, 344)
+			SidebarWidth = math.min(150, math.floor(Width * 0.30))
+			WindowStuff.Size = UDim2.new(0, SidebarWidth, 1, -50)
+			for _, Page in ipairs(MainWindow:GetChildren()) do
+				if Page.Name == "ItemContainer" then
+					Page.Size = UDim2.new(1, -SidebarWidth, 1, -50)
+					Page.Position = UDim2.fromOffset(SidebarWidth, 50)
+				end
+			end
+			if Minimized then
+				Width = math.min(Width, WindowName.TextBounds.X + (WindowConfig.ShowIcon and 165 or 140))
+				Height = math.min(Height, 50)
+			end
+			if SizeTween then
+				SizeTween:Cancel()
+				SizeTween = nil
+			end
+			if Animate then
+				X, Y = MainWindow.Position.X.Offset, MainWindow.Position.Y.Offset
+			end
+			local Size = UDim2.fromOffset(Width, Height)
+			if Animate then
+				SizeTween = TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = Size})
+				SizeTween:Play()
+			else
+				MainWindow.Size = Size
+			end
+			PlaceMobile()
+		end
+
+		AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), function()
+			X, Y = nil, nil
+			FitMobile()
+		end)
+		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardVisible"), PlaceMobile)
+		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardSize"), PlaceMobile)
+		FitMobile()
+
+		local Start, Origin
+		AddDragInput(DragPoint, function(Input)
+			Start, Origin = Input.Position, MainWindow.Position
+		end, function(Input)
+			if UserInputService:GetFocusedTextBox() then return end
+			local Delta = Input.Position - Start
+			X, Y = Origin.X.Offset + Delta.X, Origin.Y.Offset + Delta.Y
+			PlaceMobile()
+		end)
+	else
+		AddDraggingFunctionality(DragPoint, MainWindow)
+	end
 
 	local ReopenButton
 	local function ShowReopenButton()
@@ -815,8 +942,15 @@ function OrionLib:MakeWindow(WindowConfig)
 				MakeElement("Padding", 0, 14, 14, 0)
 			}), "Second")
 			ReopenButton.UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			local Limit = Create("UISizeConstraint", {Parent = ReopenButton})
+			ReopenButton.TextTruncate = Enum.TextTruncate.AtEnd
+			local function FitReopen()
+				Limit.MaxSize = Vector2.new(math.max(1, Orion.AbsoluteSize.X - 16), 32)
+			end
+			AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), FitReopen)
+			FitReopen()
 
-			AddConnection(ReopenButton.MouseButton1Click, function()
+			AddConnection(ClickSignal(ReopenButton), function()
 				SiaCall("window", "restore")
 				MainWindow.Visible = true
 			end)
@@ -833,7 +967,8 @@ function OrionLib:MakeWindow(WindowConfig)
 		end
 	end)
 
-	AddConnection(CloseBtn.MouseButton1Click, function()
+	AddConnection(ClickSignal(CloseBtn), function()
+		EndTouch()
 		MainWindow.Visible = false
 		UIHidden = true
 		if UserInputService.TouchEnabled then
@@ -855,11 +990,15 @@ function OrionLib:MakeWindow(WindowConfig)
 		end
 	end)
 
-	AddConnection(MinimizeBtn.MouseButton1Click, function()
+	AddConnection(ClickSignal(MinimizeBtn), function()
 		SiaCall("window", Minimized and "restore" or "minimise")
+		EndTouch()
 		Minimized = not Minimized
+		if FitMobile then FitMobile(true) end
 		if not Minimized then
-			TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 615, 0, 344)}):Play()
+			if not TouchEnabled then
+				TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, 615, 0, 344)}):Play()
+			end
 			MinimizeBtn.Ico.Image = "rbxassetid://7072719338"
 			wait(.02)
 			if Minimized then return end
@@ -871,7 +1010,9 @@ function OrionLib:MakeWindow(WindowConfig)
 			WindowTopBarLine.Visible = false
 			MinimizeBtn.Ico.Image = "rbxassetid://7072720870"
 
-			TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, WindowName.TextBounds.X + 140, 0, 50)}):Play()
+			if not TouchEnabled then
+				TweenService:Create(MainWindow, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, WindowName.TextBounds.X + 140, 0, 50)}):Play()
+			end
 			wait(0.1)
 			if not Minimized then return end
 			WindowStuff.Visible = false	
@@ -947,13 +1088,17 @@ function OrionLib:MakeWindow(WindowConfig)
 			}), "Text")
 		})
 
+		if TouchEnabled then
+			TabFrame.Title.TextTruncate = Enum.TextTruncate.AtEnd
+			TabFrame.Size = UDim2.new(1, 0, 0, 38)
+		end
 		if GetIcon(TabConfig.Icon) ~= nil then
 			TabFrame.Ico.Image = GetIcon(TabConfig.Icon)
 		end	
 
 		local Container = AddThemeObject(SetChildren(SetProps(MakeElement("ScrollFrame", Color3.fromRGB(255, 255, 255), 5), {
-			Size = UDim2.new(1, -150, 1, -50),
-			Position = UDim2.new(0, 150, 0, 50),
+			Size = UDim2.new(1, -SidebarWidth, 1, -50),
+			Position = UDim2.new(0, SidebarWidth, 0, 50),
 			Parent = MainWindow,
 			Visible = false,
 			Name = "ItemContainer"
@@ -974,7 +1119,8 @@ function OrionLib:MakeWindow(WindowConfig)
 			Container.Visible = true
 		end    
 
-		AddConnection(TabFrame.MouseButton1Click, function()
+		AddConnection(ClickSignal(TabFrame), function()
+			EndTouch()
 			siaCurrentTab = SiaTab
 			SiaCall("tab", SiaTab)
 			for _, Tab in next, TabHolder:GetChildren() do
@@ -995,6 +1141,12 @@ function OrionLib:MakeWindow(WindowConfig)
 			Container.Visible = true   
 		end)
 
+		local function FitTitle(Label, Right)
+			if not TouchEnabled then return end
+			Label.TextTruncate = Enum.TextTruncate.AtEnd
+			Label.Size = UDim2.new(1, -12 - Right, Label.Size.Y.Scale, Label.Size.Y.Offset)
+		end
+
 		local function GetElements(ItemParent, SiaSection)
 			local ElementFunction = {}
 			function ElementFunction:AddLabel(Text)
@@ -1012,6 +1164,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					AddThemeObject(MakeElement("Stroke"), "Stroke")
 				}), "Second")
 
+				FitTitle(LabelFrame.Content, 8)
 				local LabelFunction = {}
 				function LabelFunction:Set(ToChange)
 					LabelFrame.Content.Text = ToChange
@@ -1043,10 +1196,18 @@ function OrionLib:MakeWindow(WindowConfig)
 					AddThemeObject(MakeElement("Stroke"), "Stroke")
 				}), "Second")
 
-				AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("Text"), function()
-					ParagraphFrame.Content.Size = UDim2.new(1, -24, 0, ParagraphFrame.Content.TextBounds.Y)
-					ParagraphFrame.Size = UDim2.new(1, 0, 0, ParagraphFrame.Content.TextBounds.Y + 35)
-				end)
+				FitTitle(ParagraphFrame.Title, 8)
+				if TouchEnabled then
+					ParagraphFrame.Content.AutomaticSize = Enum.AutomaticSize.Y
+					AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("AbsoluteSize"), function()
+						ParagraphFrame.Size = UDim2.new(1, 0, 0, ParagraphFrame.Content.AbsoluteSize.Y + 35)
+					end)
+				else
+					AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("Text"), function()
+						ParagraphFrame.Content.Size = UDim2.new(1, -24, 0, ParagraphFrame.Content.TextBounds.Y)
+						ParagraphFrame.Size = UDim2.new(1, 0, 0, ParagraphFrame.Content.TextBounds.Y + 35)
+					end)
+				end
 
 				ParagraphFrame.Content.Text = Content
 
@@ -1091,6 +1252,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
+				FitTitle(ButtonFrame.Content, 38)
 				AddConnection(Click.MouseEnter, function()
 					TweenService:Create(ButtonFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
 				end)
@@ -1099,7 +1261,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					TweenService:Create(ButtonFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Second}):Play()
 				end)
 
-				AddConnection(Click.MouseButton1Click, function()
+				AddConnection(ClickSignal(Click), function()
 					TweenService:Create(ButtonFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
 					SiaUsed(Sia, "press")
 					spawn(function()
@@ -1167,6 +1329,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
+				FitTitle(ToggleFrame.Content, 44)
 				function Toggle:Set(Value)
 					Toggle.Value = Value
 					SiaValue(Sia, Value and 1 or 0)
@@ -1186,7 +1349,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					TweenService:Create(ToggleFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Second}):Play()
 				end)
 
-				AddConnection(Click.MouseButton1Click, function()
+				AddConnection(ClickSignal(Click), function()
 					TweenService:Create(ToggleFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
 					SaveCfg(game.GameId)
 					SiaUsed(Sia, Toggle.Value and "off" or "on", Toggle.Value and 0 or 1)
@@ -1266,9 +1429,24 @@ function OrionLib:MakeWindow(WindowConfig)
 					SliderBar
 				}), "Second")
 
-				AddDragInput(SliderBar, function(Input)
+				FitTitle(SliderFrame.Content, 8)
+				local Hit, WasScrolling = SliderBar
+				if TouchEnabled then
+					Hit = SetProps(MakeElement("TFrame"), {
+						Parent = SliderFrame,
+						Size = UDim2.new(1, -12, 0, 44),
+						Position = UDim2.fromOffset(6, 21)
+					})
+				end
+				local function Seek(Input)
+					local SizeScale = math.clamp((Input.Position.X - SliderBar.AbsolutePosition.X) / math.max(1, SliderBar.AbsoluteSize.X), 0, 1)
+					SaveCfg(game.GameId)
+					Slider:Set(SliderConfig.Min + ((SliderConfig.Max - SliderConfig.Min) * SizeScale))
+				end
+				AddDragInput(Hit, function(Input)
 					Dragging = Input.UserInputType == Enum.UserInputType.MouseButton1
 					StartPos = Input.Position
+					WasScrolling = Container.ScrollingEnabled
 				end, function(Input)
 					if not Dragging then
 						-- A finger has to move sideways first: up or down is the player scrolling the tab
@@ -1282,13 +1460,18 @@ function OrionLib:MakeWindow(WindowConfig)
 						Dragging = true
 						Container.ScrollingEnabled = false
 					end
-					local SizeScale = math.clamp((Input.Position.X - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X, 0, 1)
-					SaveCfg(game.GameId)
-					Slider:Set(SliderConfig.Min + ((SliderConfig.Max - SliderConfig.Min) * SizeScale)) 
-				end, function()
-					if Dragging then SiaUsed(Sia, "set") end
+					Seek(Input)
+				end, function(Input, Cancelled)
+					Container.ScrollingEnabled = WasScrolling
+					if not Cancelled and not Dragging and Input.UserInputType == Touch then
+						local Delta = Input.Position - StartPos
+						if math.abs(Delta.Y) < 6 or math.abs(Delta.X) >= math.abs(Delta.Y) then
+							Seek(Input)
+						end
+					elseif Dragging then
+						SiaUsed(Sia, "set")
+					end
 					Dragging = false
-					Container.ScrollingEnabled = true
 				end)
 
 				function Slider:Set(Value)
@@ -1383,6 +1566,13 @@ function OrionLib:MakeWindow(WindowConfig)
 					MakeElement("Corner")
 				}), "Second")
 
+				if TouchEnabled then
+					DropdownFrame.F.Content.Size = UDim2.new(0.5, -12, 1, 0)
+					DropdownFrame.F.Selected.Size = UDim2.new(0.5, -44, 1, 0)
+					DropdownFrame.F.Selected.Position = UDim2.new(0.5, 4, 0, 0)
+					DropdownFrame.F.Content.TextTruncate = Enum.TextTruncate.AtEnd
+					DropdownFrame.F.Selected.TextTruncate = Enum.TextTruncate.AtEnd
+				end
 				AddConnection(DropdownList:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 					DropdownContainer.CanvasSize = UDim2.new(0, 0, 0, DropdownList.AbsoluteContentSize.Y)
 				end)  
@@ -1404,7 +1594,7 @@ function OrionLib:MakeWindow(WindowConfig)
 							ClipsDescendants = true
 						}), "Divider")
 
-						AddConnection(OptionBtn.MouseButton1Click, function()
+						AddConnection(ClickSignal(OptionBtn), function()
 							SiaUsed(Sia, "pick", ((table.find(Dropdown.Options, Option) or 1) - 1) / math.max(#Dropdown.Options - 1, 1))
 							SaveCfg(game.GameId)
 							Dropdown:Set(Option)
@@ -1460,7 +1650,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					return SiaCallback(Sia, DropdownConfig.Callback, Dropdown.Value)
 				end
 
-				AddConnection(Click.MouseButton1Click, function()
+				AddConnection(ClickSignal(Click), function()
 					Dropdown.Toggled = not Dropdown.Toggled
 					DropdownFrame.F.Line.Visible = Dropdown.Toggled
 					TweenService:Create(DropdownFrame.F.Ico,TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{Rotation = Dropdown.Toggled and 180 or 0}):Play()
@@ -1525,11 +1715,31 @@ function OrionLib:MakeWindow(WindowConfig)
 				}), "Second")
 
 				AddConnection(BindBox.Value:GetPropertyChangedSignal("Text"), function()
-					--BindBox.Size = UDim2.new(0, BindBox.Value.TextBounds.X + 16, 0, 24)
+					FitTitle(BindFrame.Content, BindBox.Value.TextBounds.X + 34)
 					TweenService:Create(BindBox, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, BindBox.Value.TextBounds.X + 16, 0, 24)}):Play()
 				end)
 
-				AddConnection(Click.MouseButton1Click, function()
+				-- On a screen, use the existing bind row itself as the shortcut.
+				if TouchEnabled and BindConfig.Hold then
+					local Pressed
+					AddDragInput(Click, function()
+						if Bind.Binding or Holding then return end
+						Pressed = true
+						SiaCallback(Sia, BindConfig.Callback, true)
+					end, nil, function()
+						if Pressed then
+							Pressed = false
+							SiaCallback(Sia, BindConfig.Callback, false)
+						end
+					end, true)
+				end
+				AddConnection(ClickSignal(Click), function(Input)
+					if TouchEnabled and Input and Input.UserInputType == Touch then
+						if not BindConfig.Hold and not Bind.Binding then
+							SiaCallback(Sia, BindConfig.Callback)
+						end
+						return
+					end
 					if Bind.Binding then return end
 					Bind.Binding = true
 					BindBox.Value.Text = ""
@@ -1656,12 +1866,30 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
-				AddConnection(TextboxActual:GetPropertyChangedSignal("Text"), function()
-					--TextContainer.Size = UDim2.new(0, TextboxActual.TextBounds.X + 16, 0, 24)
-					TweenService:Create(TextContainer, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, TextboxActual.TextBounds.X + 16, 0, 24)}):Play()
-				end)
+				if TouchEnabled then
+					TextboxActual.ClipsDescendants = true
+					TextboxFrame.Content.TextTruncate = Enum.TextTruncate.AtEnd
+					TextboxFrame.Content.Size = UDim2.new(0.5, -16, 1, 0)
+					local function FitField()
+						local Max = math.max(1, math.floor(TextboxFrame.AbsoluteSize.X / 2) - 12)
+						TextContainer.Size = UDim2.fromOffset(math.min(Max, math.max(52, TextboxActual.TextBounds.X + 16)), 24)
+					end
+					AddConnection(TextboxFrame:GetPropertyChangedSignal("AbsoluteSize"), FitField)
+					AddConnection(TextboxActual:GetPropertyChangedSignal("Text"), FitField)
+					AddConnection(TextboxActual.Focused, PlaceMobile)
+					AddConnection(TextboxActual.ReturnPressedFromOnScreenKeyboard, function()
+						if TextboxActual:IsFocused() then TextboxActual:ReleaseFocus(true) end
+					end)
+					FitField()
+				else
+					AddConnection(TextboxActual:GetPropertyChangedSignal("Text"), function()
+						--TextContainer.Size = UDim2.new(0, TextboxActual.TextBounds.X + 16, 0, 24)
+						TweenService:Create(TextContainer, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, TextboxActual.TextBounds.X + 16, 0, 24)}):Play()
+					end)
+				end
 
 				AddConnection(TextboxActual.FocusLost, function()
+					if PlaceMobile then PlaceMobile() end
 					SiaUsed(Sia, "set")
 					SiaCallback(Sia, TextboxConfig.Callback, TextboxActual.Text)
 					if TextboxConfig.TextDisappear then
@@ -1679,7 +1907,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					TweenService:Create(TextboxFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Second}):Play()
 				end)
 
-				AddConnection(Click.MouseButton1Click, function()
+				AddConnection(ClickSignal(Click), function()
 					TweenService:Create(TextboxFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
 					TextboxActual:CaptureFocus()
 				end)
@@ -1793,7 +2021,9 @@ function OrionLib:MakeWindow(WindowConfig)
 					AddThemeObject(MakeElement("Stroke"), "Stroke"),
 				}), "Second")
 
-				AddConnection(Click.MouseButton1Click, function()
+				FitTitle(ColorpickerFrame.F.Content, 44)
+				AddConnection(ClickSignal(Click), function()
+					EndTouch()
 					Colorpicker.Toggled = not Colorpicker.Toggled
 					TweenService:Create(ColorpickerFrame,TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{Size = Colorpicker.Toggled and UDim2.new(1, 0, 0, 148) or UDim2.new(1, 0, 0, 38)}):Play()
 					Color.Visible = Colorpicker.Toggled
@@ -1810,6 +2040,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 
 				local function PickColor(Input)
+					if Color.AbsoluteSize.X <= 0 or Color.AbsoluteSize.Y <= 0 then return end
 					Container.ScrollingEnabled = false
 					local ColorX = (math.clamp(Input.Position.X - Color.AbsolutePosition.X, 0, Color.AbsoluteSize.X) / Color.AbsoluteSize.X)
 					local ColorY = (math.clamp(Input.Position.Y - Color.AbsolutePosition.Y, 0, Color.AbsoluteSize.Y) / Color.AbsoluteSize.Y)
@@ -1820,6 +2051,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 
 				local function PickHue(Input)
+					if Hue.AbsoluteSize.Y <= 0 then return end
 					Container.ScrollingEnabled = false
 					local HueY = (math.clamp(Input.Position.Y - Hue.AbsolutePosition.Y, 0, Hue.AbsoluteSize.Y) / Hue.AbsoluteSize.Y)
 					HueSelection.Position = UDim2.new(0.5, 0, HueY, 0)
@@ -1952,6 +2184,7 @@ function OrionLib:MakeWindow(WindowConfig)
 end   
 
 function OrionLib:Destroy()
+	EndTouch()
 	Orion:Destroy()
 end
 
