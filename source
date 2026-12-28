@@ -160,6 +160,7 @@ end
 
 local Orion = Instance.new("ScreenGui")
 Orion.Name = "Orion"
+Orion.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 if TouchEnabled then
 	Orion.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
 	Orion.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
@@ -652,6 +653,293 @@ function OrionLib:Init()
 	end	
 end	
 
+-- This is a read-only page. Its fields are independent of controls, flags and analytics.
+local function MakeProfile(Parent)
+	local Players = game:GetService("Players")
+	local Panel = AddThemeObject(SetProps(MakeElement("ScrollFrame", Color3.new(1, 1, 1), 5), {
+		Name = "Profile", Parent = Parent, Visible = false, Active = true,
+		Size = UDim2.fromScale(1, 1), ScrollingDirection = Enum.ScrollingDirection.Y,
+		ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.Never
+	}), "Divider")
+	local Sections, Fields = {}, {}
+	local function Label(Owner, Name, Text, Size, Font, Color)
+		return AddThemeObject(SetProps(MakeElement("Label", Text, Size), {
+			Name = Name, Parent = Owner, Font = Font, RichText = false,
+			TextTruncate = Enum.TextTruncate.AtEnd
+		}), Color)
+	end
+
+	local function Section(Name, Names)
+		local Heading = Label(Panel, Name .. "Heading", Name, 14, Enum.Font.GothamSemibold, "TextDark")
+		local Card = AddThemeObject(SetProps(MakeElement("RoundFrame", Color3.new(1, 1, 1), 0, 5), {
+			Name = Name, Parent = Panel
+		}), "Second")
+		AddThemeObject(SetProps(MakeElement("Stroke"), {Parent = Card}), "Stroke")
+		local Rows = {}
+		for Index, Key in ipairs(Names) do
+			local Caption = Label(Card, Key .. "Label", Key, 13, Enum.Font.GothamSemibold, "TextDark")
+			local Value = Label(Card, Key, "—", 14, Enum.Font.GothamBold, "Text")
+			Value.TextWrapped = true
+			local Rule
+			if Index > 1 then
+				Rule = AddThemeObject(SetProps(MakeElement("Frame"), {
+					Parent = Card, Size = UDim2.new(1, -24, 0, 1)
+				}), "Divider")
+			end
+			local Row = {Key = Key, Caption = Caption, Value = Value, Rule = Rule}
+			Fields[Key] = Row
+			table.insert(Rows, Row)
+		end
+		table.insert(Sections, {Heading = Heading, Card = Card, Rows = Rows})
+	end
+
+	Section("Profile", {"Display name", "Username", "User ID", "Account age"})
+	Section("Game", {"Place name", "Creator", "Game ID", "Place ID", "Place version"})
+	Section("Server", {"Players", "Ping", "Time (UTC)", "Server ID"})
+	Section("Character", {"Health", "State", "Rig", "Team", "Walk speed", "Jump", "Equipped"})
+
+	-- Narrow screens stack each value below its caption. Reserve room for long
+	-- values so a metadata response or a changing stat never moves another row.
+	local LastWidth
+	local function Layout()
+		local Width = Panel.AbsoluteSize.X - 20
+		if Width <= 24 or Width == LastWidth then return end
+		LastWidth = Width
+		local Stacked = Width < 320
+		local Left = Stacked and 12 or 126
+		local ValueWidth = math.max(1, Width - Left - 12)
+		local Top = 12
+		for _, Group in ipairs(Sections) do
+			Group.Heading.Position = UDim2.fromOffset(10, Top)
+			Group.Heading.Size = UDim2.fromOffset(Width, 18)
+			Top = Top + 24
+			local Y = 0
+			for _, Row in ipairs(Group.Rows) do
+				local Key = Row.Key
+				local Lines = 1
+				if Key == "Server ID" then
+					Lines = ValueWidth < 140 and 4 or (ValueWidth < 215 and 3 or 2)
+				elseif Key == "Place name" then
+					Lines = ValueWidth < 165 and 3 or 2
+				elseif Key == "Display name" or Key == "Username" or Key == "Creator" then
+					Lines = ValueWidth < 145 and 3 or (ValueWidth < 275 and 2 or 1)
+				elseif ValueWidth < 155 and (Key == "Place ID" or Key == "Game ID" or Key == "State") then
+					Lines = 2
+				end
+				local Height = (Stacked and 48 or 36) + (Lines - 1) * 18
+				if Row.Rule then Row.Rule.Position = UDim2.fromOffset(12, Y) end
+				Row.Caption.Position = UDim2.fromOffset(12, Y + (Stacked and 5 or 0))
+				Row.Caption.Size = UDim2.fromOffset(Stacked and ValueWidth or 108, Stacked and 17 or Height)
+				Row.Value.TextXAlignment = Stacked and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
+				Row.Value.Position = UDim2.fromOffset(Left, Y + (Stacked and 22 or 0))
+				Row.Value.Size = UDim2.fromOffset(ValueWidth, Stacked and Height - 27 or Height)
+				Y = Y + Height
+			end
+			Group.Card.Position = UDim2.fromOffset(10, Top)
+			Group.Card.Size = UDim2.fromOffset(Width, Y)
+			Top = Top + Y + 16
+		end
+		Panel.CanvasSize = UDim2.fromOffset(0, Top)
+	end
+	AddConnection(Panel:GetPropertyChangedSignal("AbsoluteSize"), Layout)
+	Layout()
+
+	local function Set(Key, Value)
+		-- Keep large numeric identifiers in full decimal form.
+		if type(Value) == "number" then Value = string.format("%.0f", Value) end
+		local Text = Value ~= nil and Value ~= "" and tostring(Value) or "—"
+		local Field = Fields[Key].Value
+		if Field.Text ~= Text then Field.Text = Text end
+	end
+	local function Format(Value)
+		return string.format("%.5g", Value)
+	end
+	local function AccountAndGame()
+		Set("Display name", LocalPlayer.DisplayName)
+		Set("Username", "@" .. LocalPlayer.Name)
+		Set("User ID", LocalPlayer.UserId)
+		local Days = LocalPlayer.AccountAge
+		Set("Account age", Days and (Days .. (Days == 1 and " day" or " days")))
+		Set("Game ID", game.GameId)
+		Set("Place ID", game.PlaceId)
+		Set("Place version", game.PlaceVersion)
+		Set("Server ID", game.JobId)
+	end
+
+	local RequestedPlace = false
+	local function LoadPlace()
+		if RequestedPlace then return end
+		RequestedPlace = true
+		if game.Name ~= "Game" and game.Name ~= "game" then Set("Place name", game.Name) end
+		if game.CreatorId and game.CreatorId > 0 then
+			Set("Creator", game.CreatorType.Name .. " " .. game.CreatorId)
+		end
+		if not game.PlaceId or game.PlaceId <= 0 then return end
+		-- This lookup can yield. Keep both transitions independent of it.
+		task.spawn(function()
+			local Success, Info = pcall(function()
+				return game:GetService("MarketplaceService"):GetProductInfoAsync(game.PlaceId, Enum.InfoType.Asset)
+			end)
+			if not Success or type(Info) ~= "table" or not Panel.Parent then return end
+			if Info.Name then Set("Place name", Info.Name) end
+			if Info.Creator and Info.Creator.Name then Set("Creator", Info.Creator.Name) end
+		end)
+	end
+
+	local function Refresh()
+		local Count, Limit = #Players:GetPlayers(), Players.MaxPlayers
+		Set("Players", Limit and Limit > 0 and (Count .. " / " .. Limit) or Count)
+		local PingOK, Seconds = pcall(function() return LocalPlayer:GetNetworkPing() end)
+		Set("Ping", PingOK and Seconds and (math.floor(Seconds * 1000 + 0.5) .. " ms") or nil)
+		local TimeOK, Now = pcall(function() return workspace:GetServerTimeNow() end)
+		Set("Time (UTC)", TimeOK and Now and os.date("!%H:%M:%S", math.floor(Now)) or nil)
+
+		-- Resolve the live character each tick, including the gap between spawns.
+		local Character = LocalPlayer.Character
+		local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+		local Tool = Character and Character:FindFirstChildOfClass("Tool")
+		local Team = LocalPlayer.Team
+		Set("Team", not LocalPlayer.Neutral and Team and Team.Name or "Neutral")
+		Set("Equipped", Tool and Tool.Name or "None")
+		Set("Health", Humanoid and (Format(Humanoid.Health) .. " / " .. Format(Humanoid.MaxHealth)))
+		Set("Rig", Humanoid and Humanoid.RigType.Name)
+		Set("State", Humanoid and Humanoid:GetState().Name or "No character")
+		Set("Walk speed", Humanoid and (Format(Humanoid.WalkSpeed) .. " studs/s"))
+		local Power = Humanoid and Humanoid.UseJumpPower
+		local Caption = Humanoid and (Power and "Jump power" or "Jump height") or "Jump"
+		if Fields.Jump.Caption.Text ~= Caption then Fields.Jump.Caption.Text = Caption end
+		Set("Jump", Humanoid and (Power and Format(Humanoid.JumpPower) or Format(Humanoid.JumpHeight) .. " studs"))
+	end
+
+	local Live
+	local function SetLive(Enabled)
+		if not Enabled then
+			if Live then
+				Live:Disconnect()
+				Live = nil
+			end
+			return
+		end
+		if Live then return end
+		Layout()
+		AccountAndGame()
+		LoadPlace()
+		Refresh()
+		local Elapsed = 0
+		Live = RunService.Heartbeat:Connect(function(Delta)
+			if not Panel.Parent or not OrionLib:IsRunning() then
+				SetLive(false)
+				return
+			end
+			Elapsed = Elapsed + Delta
+			if Elapsed >= 0.5 then
+				Elapsed = 0
+				Refresh()
+			end
+		end)
+	end
+	return Panel, SetLive
+end
+
+-- Only the contents of this viewport move. All tabs retain their own controls,
+-- layout and scrolling frame, including while the profile is on screen.
+local function MakePages(Window, Sidebar, Button, SidebarWidth)
+	local Viewport = SetProps(MakeElement("TFrame"), {
+		Name = "ContentViewport", Parent = Window, ClipsDescendants = true,
+		Size = UDim2.new(1, -SidebarWidth, 1, -50),
+		Position = UDim2.fromOffset(SidebarWidth, 50)
+	})
+	local Layer = Create("CanvasGroup", {
+		Name = "PageLayer", Parent = Viewport, Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1, BorderSizePixel = 0, GroupTransparency = 0
+	})
+	local Shield = SetProps(MakeElement("Button"), {
+		Name = "InputShield", Parent = Viewport, Size = UDim2.fromScale(1, 1),
+		Visible = false, Active = true, Selectable = false, ZIndex = 2
+	})
+	local Profile, SetLive = MakeProfile(Layer)
+	local ActiveTab, SavedTab, SavedScroll
+	local Showing, Desired, Busy, Disposed = false, false, false, false
+	local Leave = TweenService:Create(Layer, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		Position = UDim2.fromOffset(0, -28), GroupTransparency = 1
+	})
+	local Enter = TweenService:Create(Layer, TweenInfo.new(0.26, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+		Position = UDim2.fromOffset(0, 0), GroupTransparency = 0
+	})
+
+	local function UpdateLive()
+		SetLive(not Disposed and Showing and Window.Visible and Sidebar.Visible)
+	end
+
+	-- Repeated presses change only the desired destination. Never start a second
+	-- tween on the same layer or queue up a series of obsolete transitions.
+	local function Transition()
+		if Disposed or Busy or Desired == Showing then return end
+		Busy = true
+		Shield.Visible = true
+		EndTouch()
+		local Focus = UserInputService:GetFocusedTextBox()
+		if Focus and Focus:IsDescendantOf(Layer) then Focus:ReleaseFocus() end
+		local Current = Showing and Profile or ActiveTab
+		if Current then
+			pcall(function() Current:ResetScrollVelocity() end)
+			if not Showing then
+				SavedTab, SavedScroll = Current, Current.CanvasPosition
+			end
+		end
+		Leave:Play()
+	end
+
+	AddConnection(Leave.Completed, function(State)
+		if Disposed or State ~= Enum.PlaybackState.Completed then return end
+		-- Swap pages only at full transparency. The profile comes up from below,
+		-- and the original tab comes back down from where it left.
+		Showing = Desired
+		if ActiveTab then ActiveTab.Visible = not Showing end
+		Profile.Visible = Showing
+		if Showing then
+			Layer.Position = UDim2.fromOffset(0, 28)
+		elseif SavedTab then
+			SavedTab.CanvasPosition = SavedScroll
+			SavedTab, SavedScroll = nil, nil
+		end
+		Enter:Play()
+		UpdateLive()
+	end)
+	AddConnection(Enter.Completed, function(State)
+		if Disposed or State ~= Enum.PlaybackState.Completed then return end
+		Busy = false
+		Shield.Visible = false
+		Transition()
+	end)
+	AddConnection(ClickSignal(Button), function()
+		if Disposed or not Window.Visible or not Sidebar.Visible then return end
+		Desired = not Desired
+		Transition()
+	end)
+	AddConnection(Window:GetPropertyChangedSignal("Visible"), UpdateLive)
+	AddConnection(Sidebar:GetPropertyChangedSignal("Visible"), UpdateLive)
+	AddConnection(Window.Destroying, function()
+		Disposed = true
+		SetLive(false)
+		Leave:Cancel()
+		Enter:Cancel()
+	end)
+
+	local function SelectPage(Page, Initial)
+		if Disposed or (Busy and not Initial) then return false end
+		if ActiveTab and ActiveTab ~= Page then ActiveTab.Visible = false end
+		ActiveTab = Page
+		Page.Visible = not Showing
+		if Showing and not Initial then
+			Desired = false
+			Transition()
+		end
+		return true
+	end
+	return Viewport, Layer, SelectPage
+end
+
 function OrionLib:MakeWindow(WindowConfig)
 	local FirstTab = true
 	local Minimized = false
@@ -721,6 +1009,13 @@ function OrionLib:MakeWindow(WindowConfig)
 		Size = UDim2.new(1, 0, 0, 50)
 	})
 
+	-- Hit area over the existing 32 px picture, centered in the same footer.
+	local ProfileButton = SetProps(MakeElement("Button"), {
+		Name = "ProfileButton", Active = true, ZIndex = 3,
+		Size = UDim2.fromOffset(44, 44), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0, 26, 0.5, 0)
+	})
+
 	local WindowStuff = AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 10), {
 		Size = UDim2.new(0, 150, 1, -50),
 		Position = UDim2.new(0, 0, 0, 50)
@@ -766,6 +1061,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				AddThemeObject(MakeElement("Stroke"), "Stroke"),
 				MakeElement("Corner", 1)
 			}),
+			ProfileButton,
 			AddThemeObject(SetProps(MakeElement("Label", LocalPlayer.DisplayName, WindowConfig.HidePremium and 14 or 13), {
 				Size = UDim2.new(1, -60, 0, 13),
 				Position = WindowConfig.HidePremium and UDim2.new(0, 50, 0, 19) or UDim2.new(0, 50, 0, 12),
@@ -838,6 +1134,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	end	
 
 	local SidebarWidth = 150
+	local Viewport, Layer, SelectPage = MakePages(MainWindow, WindowStuff, ProfileButton, SidebarWidth)
 	local FitMobile, PlaceMobile
 	if TouchEnabled then
 		-- Use the original dimensions when they fit. Keep the text at its native size.
@@ -872,12 +1169,8 @@ function OrionLib:MakeWindow(WindowConfig)
 			Height = math.clamp(Area.Y - 16, 1, 344)
 			SidebarWidth = math.min(150, math.floor(Width * 0.30))
 			WindowStuff.Size = UDim2.new(0, SidebarWidth, 1, -50)
-			for _, Page in ipairs(MainWindow:GetChildren()) do
-				if Page.Name == "ItemContainer" then
-					Page.Size = UDim2.new(1, -SidebarWidth, 1, -50)
-					Page.Position = UDim2.fromOffset(SidebarWidth, 50)
-				end
-			end
+			Viewport.Size = UDim2.new(1, -SidebarWidth, 1, -50)
+			Viewport.Position = UDim2.fromOffset(SidebarWidth, 50)
 			if Minimized then
 				Width = math.min(Width, WindowName.TextBounds.X + (WindowConfig.ShowIcon and 165 or 140))
 				Height = math.min(Height, 50)
@@ -1097,9 +1390,8 @@ function OrionLib:MakeWindow(WindowConfig)
 		end	
 
 		local Container = AddThemeObject(SetChildren(SetProps(MakeElement("ScrollFrame", Color3.fromRGB(255, 255, 255), 5), {
-			Size = UDim2.new(1, -SidebarWidth, 1, -50),
-			Position = UDim2.new(0, SidebarWidth, 0, 50),
-			Parent = MainWindow,
+			Size = UDim2.fromScale(1, 1),
+			Parent = Layer,
 			Visible = false,
 			Name = "ItemContainer"
 		}), {
@@ -1116,10 +1408,11 @@ function OrionLib:MakeWindow(WindowConfig)
 			TabFrame.Ico.ImageTransparency = 0
 			TabFrame.Title.TextTransparency = 0
 			TabFrame.Title.Font = Enum.Font.GothamBlack
-			Container.Visible = true
+			SelectPage(Container, true)
 		end    
 
 		AddConnection(ClickSignal(TabFrame), function()
+			if not SelectPage(Container) then return end
 			EndTouch()
 			siaCurrentTab = SiaTab
 			SiaCall("tab", SiaTab)
@@ -1130,15 +1423,9 @@ function OrionLib:MakeWindow(WindowConfig)
 					TweenService:Create(Tab.Title, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0.4}):Play()
 				end    
 			end
-			for _, ItemContainer in next, MainWindow:GetChildren() do
-				if ItemContainer.Name == "ItemContainer" then
-					ItemContainer.Visible = false
-				end    
-			end  
 			TweenService:Create(TabFrame.Ico, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0}):Play()
 			TweenService:Create(TabFrame.Title, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
 			TabFrame.Title.Font = Enum.Font.GothamBlack
-			Container.Visible = true   
 		end)
 
 		local function FitTitle(Label, Right)
