@@ -2,7 +2,7 @@
 
 The [classic-mobile branch](https://github.com/alfhans988/Orion/tree/classic-mobile) keeps Orion’s original dark-gray window and sidebar. Touch support turns on automatically when the library loads on a touch-enabled device.
 
-[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [Windows](#multiple-windows) · [Sidebar](#collapsible-sidebar) · [Mobile controls](#mobile-controls) · [Search](#universal-search)
+[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [3D viewports](#3d-viewports) · [Windows](#multiple-windows) · [Sidebar](#collapsible-sidebar) · [Mobile controls](#mobile-controls) · [Search](#universal-search)
 
 ## Booting the Library
 
@@ -20,7 +20,7 @@ For a Roblox Studio LocalScript, use the module setup below.
 
 1. In **StarterPlayer → StarterPlayerScripts**, create a **ModuleScript** named `Orion`. Replace its contents with the [raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source).
 2. Create a **LocalScript** beside it and paste the complete example below.
-3. In Studio’s [Device Simulator](https://create.roblox.com/docs/studio/device-simulator), select a touch-enabled phone or tablet before pressing **Play**. Orion checks `TouchEnabled` once at startup. On touch devices it uses `PlayerGui`. The original desktop path uses `CoreGui` and can fail in a standard desktop playtest.
+3. Press **Play** on desktop or select a phone or tablet in Studio’s [Device Simulator](https://create.roblox.com/docs/studio/device-simulator). Orion uses the local player’s `PlayerGui` on desktop and touch devices. Viewports accept mouse and touch input on the same device.
 
 ```lua
 local OrionLib = require(script.Parent:WaitForChild("Orion"))
@@ -186,6 +186,149 @@ local Section = Tab:AddSection({Name = "Preferences"})
 Use `Section` in place of `Tab` in any control example to group it under the section heading.
 
 To nest a section, call `Section:AddSection(...)`. Set `Collapsible = true` to make its heading interactive or `Collapsed = true` to start it closed. Call `Section:SetCollapsed(true)` or `Section:SetCollapsed(false)` to close or open it from code. By default, sections stay expanded and look the same as before.
+
+## 3D viewports
+
+Use `Tab:Viewport(options)` or `Section:Viewport(options)` after creating a tab. `:AddViewport(options)` is an alias. A preview owns one camera and one `WorldModel`. It never changes the game camera. Start with a Part that is outside Workspace.
+
+```luau
+local sample = Instance.new("Part")
+sample.Anchored = true
+sample.Size = Vector3.new(4, 2, 3)
+sample.Color = Color3.fromRGB(90, 164, 235)
+sample.CFrame = CFrame.new(150, 10, -80)
+
+local preview = Tab:Viewport({
+    Title = "Blue block",
+    Object = sample,
+    Height = 220,
+    ShowInteractionHints = true,
+    ShowZoomButtons = true,
+    ShowAutoRotateButton = true,
+    AutoRotate = true,
+    AutoRotateSpeed = 18
+})
+```
+
+The block starts centered even though it sits far from the world origin. The four corners button opens fullscreen. Use **×** or **Esc** to return to the original camera angle, zoom and page position.
+
+| Action | Mouse | Touch |
+| --- | --- | --- |
+| Orbit | Drag with the left button | Drag one finger |
+| Zoom | Scroll over the object | Pinch or spread two fingers |
+| Pan | Drag with the right or middle button | Move both fingers together |
+| Reset | Double-click | Double-tap |
+| Scroll the tab | Scroll outside the preview surface | Swipe from the title, hint or surrounding page |
+
+Search by title, description, `Keywords`, or terms such as `viewport`, `3D`, and `model`. Selecting a result opens its tab and sections and scrolls to the preview. It leaves the camera and object alone. The viewport uses the same theme as the rest of the window.
+
+### Models, characters and multiple views
+
+Place this after the block example and the `Section` declaration above. The second preview has an independent camera. Both views can use the same input instances.
+
+```luau
+local assembly = Instance.new("Model")
+local base = sample:Clone()
+base.CFrame = CFrame.new(0, 0, 0)
+base.Parent = assembly
+local top = base:Clone()
+top.Size = Vector3.new(2, 1, 2)
+top.CFrame = CFrame.new(0, 1.5, 0)
+top.Parent = assembly
+
+local detail = Section:Viewport({
+    Title = "Assembly",
+    Object = assembly,
+    Height = "Auto", AspectRatio = 1.6, MinHeight = 175, MaxHeight = 320,
+    CameraRotation = Vector3.new(-18, 30, 0),
+    FieldOfView = 35,
+    Ambient = Color3.fromRGB(175, 186, 210),
+    LightColor = Color3.fromRGB(255, 239, 215),
+    LightDirection = Vector3.new(-1, -1, -1),
+    BackgroundGradient = ColorSequence.new(Color3.fromRGB(38, 46, 60), Color3.fromRGB(24, 25, 30)),
+    ObjectFade = true,
+    ShowInteractionHints = true,
+    OnCameraReset = function(view)
+        print(view.TitleLabel.Text, "camera reset")
+    end
+})
+
+local player = game:GetService("Players").LocalPlayer
+Section:AddButton({Name = "Show character", Callback = function()
+    if player.Character then
+        detail:SetObject(player.Character)
+        detail:SetTitle("Character")
+    end
+end})
+Section:AddButton({Name = "Show assembly", Callback = function()
+    detail:SetObject(assembly)
+    detail:SetTitle("Assembly")
+end})
+```
+
+Use a Part, MeshPart, Model, Accessory, Tool, R6 or R15 character, or NPC with visible parts. Provide an array through `Objects` for a group. Orion keeps their relative positions and frames their combined bounds. Duplicate references appear once. Supply `Object` and `Objects` together to put the single object first.
+
+By default, Orion displays copies with scripts and sounds removed. It can rebuild a non-archivable character from its archivable children and reconnect limb joints. Objects with no copyable geometry show the empty state. If every replacement is invalid, Orion keeps the current preview. Changes to an original need a call to `:Refresh()`. Changes to the displayed copies can update the bounds automatically.
+
+Use `CloneObject = false` only for a detached, script-free and sound-free instance you own. Orion temporarily parents it under the preview and detaches it on removal. Keep cloning enabled for live characters, shared objects and animations. Keep the originals available while you might refresh or reopen a window.
+
+### Viewport options
+
+All options are optional. Distances and positions use studs. Angles and field of view use degrees. Times use seconds.
+
+| Group | Options and defaults |
+| --- | --- |
+| Content | `Title` or `Name`, `Description`, `Icon` (asset ID or image string), `Label`, `Keywords`, `Object`, `Objects`, `Animation`. `Visible`, `CloneObject`, `Interactive` and `PreserveState` default to true. |
+| Size | `Width = "Auto"` fills the available width. Height defaults to 200 px or becomes automatic when you supply `AspectRatio`. Use a pixel count above 1, a fraction from 0 to 1, a `UDim`, or `"Auto"`. Fractional height uses the page height. Automatic height uses width divided by `AspectRatio` (1.6). The whole card includes the title and hints. |
+| Bounds | `MinWidth = 100`, `MaxWidth = 4096`, `MinHeight = 100`, `MaxHeight = 1200`. The available page width takes priority. `AutoResize = true` adjusts framing when the aspect changes. |
+| Camera | `AutoFocus = true` (alias `Focused`), `Padding = 1.08`, `FieldOfView = 40`, `CameraRotation = Vector3.new(-12, 25, 0)` in pitch, yaw, roll order. Optional `Camera`, `CameraPosition`, `FocusPoint` and `CameraDistance` override automatic framing. A supplied camera is read as a starting pose. |
+| Limits | `MinZoom = 0.25`, `MaxZoom = 5`. A zoom of 1 represents the starting distance. Higher values move closer. `MinDistance = 0.15`, `MaxDistance = 100000000`. Near-plane clearance takes priority over a conflicting distance. `MinVerticalAngle = -85`, `MaxVerticalAngle = 85`. Horizontal orbit is unrestricted by default. Set `MinHorizontalAngle` and `MaxHorizontalAngle` to constrain it. |
+| Lighting | `Ambient` defaults to RGB (175, 175, 175). `LightColor` and `ImageColor` default to white. `LightDirection` defaults to (-1, -1, -1). `ImageTransparency = 0` controls the rendered image separately from the card. |
+| Card | `BackgroundColor`, `BackgroundGradient` (a `ColorSequence`), `BackgroundTransparency = 0`, `BorderColor`, `BorderThickness = 1`, `CornerRadius = 5`. Set background transparency to 1 for a transparent card. Explicit colors override theme defaults. |
+| Text | `ShowTitle`, `ShowDescription`, `ShowLoadingIndicator` and `ShowEmptyState` default to true. `ShowInteractionHints` defaults to false. Customize `LoadingText`, `EmptyText`, `MouseHint` and `TouchHint`. Loading text appears while eligible assets preload. |
+| Controls | `ShowControls`, `ShowResetButton`, `ShowFullscreenButton`, `Fullscreen` and `MobileFullscreen` default to true. Enable `ShowZoomButtons` or `ShowAutoRotateButton` for more controls. `ControlsPosition` accepts `BottomRight` (default), `BottomLeft`, `TopRight` or `TopLeft`. `ControlsSize = 32` uses at least 40 px on touch screens when space allows. |
+| Movement | `RotationSensitivity = 0.32` degrees per pixel, `ZoomSensitivity = 0.14`, `PanSensitivity = 1`. `InvertX` and `InvertY` default to false. `Interactive = false` releases gesture handling to the page. Set `ShowControls = false` as well for a display-only card. |
+| Mouse | `MouseSupport`, `MouseRotation`, `MouseZoom`, `ScrollWheelZoom`, `MousePan` and `DoubleClickReset` default to true. `MouseSensitivity = 1`, `MouseMovementThreshold = 3` px. |
+| Touch | `MobileSupport`, `TouchRotation`, `PinchToZoom`, `TwoFingerPan`, `DoubleTapReset` and `TouchInertia` default to true. `TouchSensitivity`, `TouchRotationSpeed`, `PinchSensitivity` and `TouchPanSensitivity` default to 1. `TouchMovementThreshold = 6` px. `TouchInertiaStrength = 0.75`. `InvertTouchX` and `InvertTouchY` reverse the corresponding global setting for touch. |
+| Motion | `AnimationsEnabled`, `SmoothRotation`, `SmoothZoom`, `SmoothPan` and `RotationInertia` default to true. `AnimationSpeed = 1`, `InertiaStrength = 0.7`, `Damping = 7`. Enable `ObjectFade` for fading replacements. Enable `ReducedMotion` for immediate changes or `LowPerformance` for a 30 Hz camera update cap and immediate fullscreen transitions. |
+| Spin | `AutoRotate = false`, `AutoRotateSpeed = 24` degrees per second, `AutoRotateDirection = 1` (use -1 to reverse), `AutoRotateDelay = 2` after manual input. Set `ResumeAutoRotate = false` to stop spinning after manual input. |
+
+Set `OrionLib.AnimationsEnabled = false` before creating previews to turn off viewport camera easing, inertia, rotation and UI transitions. Register a palette in `OrionLib.Themes`, then call `OrionLib:SetTheme(name)`. Unspecified colors inherit the default palette.
+
+### Viewport methods
+
+Call these methods on the handle returned by `:Viewport()`. Each method uses the colon syntax, such as `preview:SetZoom(1.25)`.
+
+| Purpose | Methods |
+| --- | --- |
+| Objects | `SetObject(instance)`, `AddObject(instance)`, `SetObjects(array)`, `RemoveObject(sourceOrCopyOrIndex)`, `GetObject()`, `GetObjects()`, `ClearObjects()`, `Refresh()`. Getters return displayed instances. With `ObjectFade`, the new copies become available at the fade midpoint. |
+| Pose | `SetCamera(camera)`, `GetCamera()`, `SetCameraPosition(vector)`, `SetCameraRotation(vector)`, `SetFocusPoint(vector)`, `SetFieldOfView(degrees)`, `Rotate(yawDelta, pitchDelta)`, `Pan(right, up)`. |
+| Framing | `SetZoom(factor)`, `GetZoom()`, `SetZoomLimits(min, max)`, `Focus(instant)`, `ResetCamera(instant)`. Focus fits all objects and keeps the current angles. Reset returns to the configured pose. Pass true to skip easing. |
+| Camera memory | `SaveCameraState()` returns a table of target values. `RestoreCameraState(state)` applies it immediately. Pass false as the second argument to animate the return. |
+| Input | `SetInteractive(bool)`, `SetMobileSupport(bool)`, `SetMouseSupport(bool)`, `SetPinchToZoom(bool)`, `SetTwoFingerPan(bool)`, `SetRotationSensitivity(value)`, `SetZoomSensitivity(value)`, `SetTouchSensitivity(value)`. |
+| Motion | `SetAutoRotate(bool)`, `SetAutoRotateSpeed(degreesPerSecond)`, `PlayAnimation(animationOrId, index, looped, speed)`, `StopAnimation()`. The animation method targets a cloned rig with a Humanoid or AnimationController, defaults to the first object, loops at 1× and returns the track on success. Use a compatible animation your experience can play. |
+| Appearance | `SetTitle(text)`, `SetDescription(text)`, `SetBackgroundColor(color)`, `SetBackgroundTransparency(value)`, `SetAmbient(color)`, `SetLightColor(color)`, `SetLightDirection(vector)`, `SetControlsVisible(bool)`. |
+| Layout | `SetHeight(height)`, `SetWidth(width)`, `SetSize(UDim2OrVector2)`, `SetVisible(bool)`, `Show()`, `Hide()`. |
+| Lifecycle | `Pause()`, `Resume()`, `EnterFullscreen()`, `ExitFullscreen()`, `ToggleFullscreen()`, `IsFullscreen()`, `Destroy()`. Destroy permanently removes this component and its search entry. Repeated calls are safe. |
+
+Access the native objects through `ViewportFrame`, `Camera`, `WorldModel`, `Container`, `Card`, `Surface`, `Background`, `Buttons`, `TitleLabel` and `DescriptionLabel` on the returned handle. Use the camera methods for changes that should survive the next orbit update.
+
+Changing tabs, collapsing a section, scrolling out of view and minimizing a window suspend preview motion. Fullscreen reuses the same scene. Closing a window releases the camera and copies. Reopening rebuilds them from the retained sources and restores the camera state. Read the handle again after reopening to get the new native instances.
+
+### Viewport callbacks
+
+Pass functions in the options table. Each receives the viewport handle first, followed by the values below. Orion defers callbacks and catches failures. Keep camera change handlers short because they can run on every moving frame.
+
+| Callback | Additional arguments |
+| --- | --- |
+| `OnObjectAdded`, `OnObjectRemoved` | Displayed instance and original source. The removed copy may already be destroyed. |
+| `OnObjectChanged` | Array of displayed instances |
+| `OnRotationChanged` | Yaw, pitch, roll in degrees |
+| `OnZoomChanged`, `OnPanChanged`, `OnCameraChanged` | Zoom factor, pan vector or preview camera, respectively |
+| `OnInteractionStarted`, `OnInteractionEnded` | Input type on start and a cancellation flag on end |
+| `OnTouchStarted`, `OnTouchEnded` | Touch input, plus a cancellation flag on end |
+| `OnAutoRotateChanged`, `OnVisibilityChanged` | New boolean value |
+| `OnFullscreenEntered`, `OnFullscreenExited`, `OnCameraReset`, `OnDestroyed` | Handle only |
 
 ## Notifying the user
 

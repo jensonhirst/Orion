@@ -45,10 +45,8 @@ local siaTabs = 0 -- tabs made, across every window
 local siaCurrentTab = 1 -- the tab on show, whose elements count as seen as they're made
 
 local function SiaAllowed()
+	if RunService:IsStudio() or type(loadstring) ~= "function" then return false end
 	local Allowed = true
-	pcall(function()
-		if game:GetService("RunService"):IsStudio() then Allowed = false end
-	end)
 	pcall(function()
 		local Env = getgenv()
 		if Env.ORION_ANALYTICS == false or Env.RAYFIELD_ANALYTICS == false or Env.DISABLE_RAYFIELD_REQUESTS then
@@ -134,6 +132,7 @@ local Icons = {}
 local WaitingIcons = {} -- images created before the icon list arrived
 
 task.spawn(function()
+	if RunService:IsStudio() or type(loadstring) ~= "function" then WaitingIcons = nil return end
 	local Success, Response = pcall(function()
 		Icons = HttpService:JSONDecode(game:HttpGet("https://raw.githubusercontent.com/evoincorp/lucideblox/master/src/modules/util/icons.json")).icons or {}
 	end)
@@ -161,17 +160,10 @@ end
 local Orion = Instance.new("ScreenGui")
 Orion.Name = "Orion"
 Orion.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-if TouchEnabled then
-	Orion.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
-	Orion.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
-	Orion.ResetOnSpawn = false
-	Orion.Parent = LocalPlayer:WaitForChild("PlayerGui")
-elseif syn and syn.protect_gui then
-	syn.protect_gui(Orion)
-	Orion.Parent = game:GetService("CoreGui")
-else
-	Orion.Parent = gethui and gethui() or game:GetService("CoreGui")
-end
+Orion.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+Orion.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+Orion.ResetOnSpawn = false
+Orion.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local GuiParent = Orion.Parent
 
@@ -207,6 +199,7 @@ end)
 
 -- A window owns its active gesture, including when a finger leaves the
 -- control. Changing a different window must not cancel that gesture.
+local Viewports = {All = {}, Moving = {}, Wheel = {}}
 local GestureRoots, Gestures, Pointers = {}, {}, {}
 local MouseButton = Enum.UserInputType.MouseButton1
 local function EndTouch(Window)
@@ -253,6 +246,7 @@ local function AddDragInput(Object, Began, Moved, Ended, TouchOnly)
 	end
 
 	AddConnection(Object.InputBegan, function(Input)
+		if Viewports.Modal then return end
 		if Input.UserInputType ~= Touch and (TouchOnly or Input.UserInputType ~= MouseButton) then return end
 		local Pointer = Input.UserInputType == Touch and Input or MouseButton
 		if Pointers[Pointer] then return end
@@ -349,7 +343,19 @@ local function SetTheme()
 		for _, Object in pairs(Type) do
 			Object[ReturnProperty(Object)] = OrionLib.Themes[OrionLib.SelectedTheme][Name]
 		end    
-	end    
+	end
+	for V in pairs(Viewports.All) do V:ApplyTheme() end
+end
+
+function OrionLib:SetTheme(Name)
+	local Palette = self.Themes[Name]
+	if type(Palette) ~= "table" then return false end
+	for Key, Default in pairs(self.Themes.Default) do
+		if typeof(Palette[Key]) ~= "Color3" then Palette[Key] = Default end
+	end
+	self.SelectedTheme = Name
+	SetTheme()
+	return true
 end
 
 local function PackColor(Color)
@@ -689,6 +695,10 @@ function ScrollMotion.Attach(Frame, Layer)
 		local Limit = ScrollBounds(Frame)
 		local Input = UserInputService:GetLastInputType()
 		local Wheel = Input == Enum.UserInputType.MouseWheel or (Input == Enum.UserInputType.MouseMovement and os.clock() < WheelUntil)
+		if Wheel and Viewports.Wheel[Frame] then
+			WriteScroll(State, State.Output)
+			return
+		end
 		if Wheel and Frame.Visible and Frame.ScrollingEnabled
 			and State.Output <= Limit and Limit > 0 then
 			-- Let Roblox route each wheel step to the correct nested list. Fold
@@ -890,6 +900,7 @@ end
 -- Per-window search. Keep only labels and author-supplied keywords in the
 -- index. Never inspect a textbox's contents or run a control's callback.
 local SearchAliases = {
+	Viewport = "3d viewer model preview mesh camera orbit",
 	Tab = "page", Section = "group category", Button = "action click",
 	Toggle = "switch checkbox", Slider = "range", Dropdown = "drop down list select",
 	Textbox = "input text box", Keybind = "hotkey shortcut keyboard bind key bind",
@@ -969,6 +980,10 @@ local function NewSearchIndex(Changed)
 			Changed()
 		end
 		Targets[Target] = Entry
+		function Entry.Rename(Text)
+			Name = Text
+			Update()
+		end
 		function Entry.Describe(Text)
 			Details = PlainText(Text)
 			Update()
@@ -976,11 +991,13 @@ local function NewSearchIndex(Changed)
 		if type(Name) ~= "string" then
 			Name:GetPropertyChangedSignal("Text"):Connect(Update)
 		end
-		Target.Destroying:Connect(function()
+		function Entry.Remove()
+			if Entry.Removed then return end
 			Targets[Target] = nil
 			Entry.Removed = true
 			Changed()
-		end)
+		end
+		Target.Destroying:Connect(Entry.Remove)
 		Update()
 		return Entry
 	end
@@ -990,7 +1007,7 @@ local function NewSearchIndex(Changed)
 		for Token in Query:gmatch("%S+") do table.insert(Tokens, Token) end
 		local All = Text:find("%S") == nil
 		for _, Entry in pairs(Targets) do
-			if not Entry.Removed and Entry.Name ~= "" then
+			if not Entry.Removed and Entry.Name ~= "" and (Entry.Kind ~= "Viewport" or Entry.Target.Visible) then
 				local Score
 				if All then
 					Score = Entry.Parent and 1 or 0
@@ -1033,6 +1050,9 @@ local function SearchIcon(Parent, Kind, Color)
 	if Kind == "Search" then
 		Part(2, 2, 12, 12, true, 8)
 		Part(12, 14, 8, 2, false, 1, 45)
+	elseif Kind == "Viewport" then
+		Part(2, 2, 12, 12, true, 2)
+		Part(6, 6, 12, 12, true, 2)
 	elseif Kind == "Tab" then
 		Part(2, 3, 16, 14, true, 2) Part(2, 7, 16, 2)
 	elseif Kind == "Section" then
@@ -1295,12 +1315,15 @@ local function HideSwitcher()
 end
 
 local function FocusWindow(Record)
+	if Viewports.Modal and Viewports.Modal.Record ~= Record then return end
 	if Record and (Record.Hidden or not Record.Ready) then return end
 	HideSwitcher()
 	local Previous = Windows.Active
 	if Previous == Record then return end
 	Windows.Active = Record
 	if Previous then
+		-- Captured touches can belong to two different windows simultaneously.
+		if Previous.Viewing and not Previous.Viewing.TouchMode then Previous.Viewing:CancelInput() end
 		Previous.Sidebar.HideTip()
 		if Previous.Binding then Previous.Binding:Set(Previous.Binding.Value) end
 		local Field = UserInputService:GetFocusedTextBox()
@@ -1329,7 +1352,7 @@ local function FocusNext(Except, IncludeMinimized)
 end
 
 local function AcceptKeys(Record)
-	return Windows.Active == Record and Record.Ready and Record.Frame.Visible and not Record.Hidden and not Record.Minimized
+	return not Viewports.Modal and Windows.Active == Record and Record.Ready and Record.Frame.Visible and not Record.Hidden and not Record.Minimized
 		and not (Switcher and Switcher.Visible)
 end
 
@@ -1438,6 +1461,10 @@ end
 
 AddConnection(UserInputService.InputBegan, function(Input, Processed)
 	local Kind = Input.UserInputType
+	if Viewports.Modal then
+		if Input.KeyCode == Enum.KeyCode.Escape then Viewports.Modal:ExitFullscreen() end
+		return
+	end
 	if Switcher and Switcher.Visible then
 		if Input.KeyCode == Enum.KeyCode.Escape then HideSwitcher() end
 		return
@@ -2318,6 +2345,9 @@ local function WindowMotion(Record)
 		end
 		Draw(Goal)
 		Record.ShowBody(not Record.Minimized)
+		if Record.Views then
+			for V in pairs(Record.Views) do V:WindowChanged() end
+		end
 		-- Keep the outgoing window above the one it is revealing until the
 		-- transition finishes. A new pointer selection always takes priority.
 		if Windows.Active == Record then
@@ -2512,6 +2542,7 @@ local function ManageWindow(Record, Config, Title, Drag, Sidebar, Line, Viewport
 	end)
 
 	local function PauseInput()
+		if Viewports.Modal and Viewports.Modal.Record == Record then Viewports.Modal:ExitFullscreen(true) end
 		EndTouch(Window)
 		Rail.HideTip()
 		if Record.Binding then Record.Binding:Set(Record.Binding.Value) end
@@ -2521,6 +2552,9 @@ local function ManageWindow(Record, Config, Title, Drag, Sidebar, Line, Viewport
 	end
 	local function SetMini(Value)
 		Record.Minimized = Value
+		if Record.Views then
+			for V in pairs(Record.Views) do V:CheckVisible() end
+		end
 		Grip.Visible = false
 		Mini.Ico.Image = Value and "rbxassetid://7072720870" or "rbxassetid://7072719338"
 		Search.Minimize(Value)
@@ -2592,6 +2626,1705 @@ local function ManageWindow(Record, Config, Title, Drag, Sidebar, Line, Viewport
 	LayerWindow(Record, Record.Index)
 	Fit()
 	return TouchEnabled and PlaceMobile or nil
+end
+
+-- Native 3D previews. A viewport owns its model, camera, UI and subscriptions.
+-- Window focus, input routing and the render clock are shared by the library.
+do
+	local V = {}
+	V.__index = V
+	local UIS = UserInputService
+	local function number(X, Default, Min, Max)
+		if type(X) ~= "number" or X ~= X or math.abs(X) == math.huge then return Default end
+		return math.clamp(X, Min, Max)
+	end
+	local function vec(X)
+		return typeof(X) == "Vector3" and X.Magnitude < 1e9
+	end
+	local function copy(T)
+		local R = {}
+		for K, X in pairs(T) do R[K] = X end
+		return R
+	end
+	local function disconnect(List)
+		for _, C in ipairs(List) do C:Disconnect() end
+		table.clear(List)
+	end
+	local function listen(List, Signal, Callback)
+		local C = Signal:Connect(Callback)
+		table.insert(List, C)
+		return C
+	end
+	local function validSize(D)
+		return typeof(D) == "UDim" and number(D.Scale, nil, -10, 10) == D.Scale
+			and number(D.Offset, nil, -10000, 10000) == D.Offset
+	end
+	local function dimension(D, Default)
+		if validSize(D) or D == "Auto" then return D end
+		return number(D, Default, 0.01, 10000)
+	end
+	local function pixels(D, Span, Automatic)
+		if D == "Auto" then return Automatic end
+		if typeof(D) == "UDim" then return D.Scale * Span + D.Offset end
+		return D <= 1 and D * Span or D
+	end
+
+	local Defaults = {
+		Visible = true, Interactive = true, AutoFocus = true, AutoResize = true, CloneObject = true,
+		PreserveState = true, ShowTitle = true, ShowDescription = true, ShowInteractionHints = false,
+		ShowLoadingIndicator = true, ShowEmptyState = true, AnimationsEnabled = true, SmoothRotation = true,
+		SmoothZoom = true, SmoothPan = true, AutoRotate = false, ResumeAutoRotate = true, RotationInertia = true,
+		MouseSupport = true, MouseRotation = true, MouseZoom = true, MousePan = true, DoubleClickReset = true,
+		ScrollWheelZoom = true, InvertX = false, InvertY = false, MobileSupport = true, TouchRotation = true,
+		PinchToZoom = true, TwoFingerPan = true, DoubleTapReset = true, TouchInertia = true,
+		InvertTouchX = false, InvertTouchY = false, MobileFullscreen = true, ShowResetButton = true,
+		ShowFullscreenButton = true, ShowZoomButtons = false, ShowAutoRotateButton = false, ShowControls = true,
+		ReducedMotion = false, LowPerformance = false, ObjectFade = false, Fullscreen = true
+	}
+	local Ranges = {
+		MinHeight = {100, 60, 4096}, MaxHeight = {1200, 60, 8192},
+		MinWidth = {100, 32, 4096}, MaxWidth = {4096, 32, 8192}, AspectRatio = {1.6, 0.1, 10},
+		FieldOfView = {40, 5, 110}, MinZoom = {0.25, 0.01, 100}, MaxZoom = {5, 0.01, 100},
+		MinDistance = {0.15, 0.01, 1e8}, MaxDistance = {1e8, 0.01, 1e9},
+		MinVerticalAngle = {-85, -89.5, 89.5}, MaxVerticalAngle = {85, -89.5, 89.5},
+		MinHorizontalAngle = {-1e12, -1e12, 1e12}, MaxHorizontalAngle = {1e12, -1e12, 1e12},
+		BackgroundTransparency = {0, 0, 1}, ImageTransparency = {0, 0, 1},
+		BorderThickness = {1, 0, 12}, CornerRadius = {5, 0, 100}, ControlsSize = {32, 24, 72},
+		AnimationSpeed = {1, 0.05, 8}, AutoRotateSpeed = {24, 0, 720}, AutoRotateDelay = {2, 0, 60},
+		InertiaStrength = {0.7, 0, 2}, TouchInertiaStrength = {0.75, 0, 2}, Damping = {7, 0.5, 60},
+		TouchMovementThreshold = {6, 0, 64}, MouseMovementThreshold = {3, 0, 32},
+		RotationSensitivity = {0.32, 0, 12}, ZoomSensitivity = {0.14, 0, 2}, PanSensitivity = {1, 0, 15},
+		TouchSensitivity = {1, 0, 12}, MouseSensitivity = {1, 0, 12}, TouchRotationSpeed = {1, 0, 12},
+		PinchSensitivity = {1, 0, 10}, TouchPanSensitivity = {1, 0, 15}, Padding = {1.08, 1, 5}
+	}
+	local function config(Options)
+		local C = {}
+		for Key, Default in pairs(Defaults) do
+			C[Key] = Default
+			if type(Options[Key]) == "boolean" then C[Key] = Options[Key] end
+		end
+		for Key, R in pairs(Ranges) do C[Key] = number(Options[Key], R[1], R[2], R[3]) end
+		for _, Suffix in ipairs({"Zoom", "Distance", "VerticalAngle", "HorizontalAngle", "Width", "Height"}) do
+			local A, B = "Min" .. Suffix, "Max" .. Suffix
+			if C[A] > C[B] then C[A], C[B] = C[B], C[A] end
+		end
+		for _, Key in ipairs({"Ambient", "LightColor", "ImageColor", "BackgroundColor", "BorderColor"}) do
+			if typeof(Options[Key]) == "Color3" then C[Key] = Options[Key] end
+		end
+		for _, Key in ipairs({"CameraPosition", "CameraRotation", "FocusPoint", "LightDirection"}) do
+			if vec(Options[Key]) then C[Key] = Options[Key] end
+		end
+		if C.LightDirection and C.LightDirection.Magnitude < 1e-5 then C.LightDirection = nil end
+		if typeof(Options.Camera) == "Instance" and Options.Camera:IsA("Camera") then C.Camera = Options.Camera end
+		if typeof(Options.BackgroundGradient) == "ColorSequence" then C.BackgroundGradient = Options.BackgroundGradient end
+		C.CameraDistance = number(Options.CameraDistance, nil, 0.01, 1e9)
+		C.CustomFov = number(Options.FieldOfView, nil, 5, 110)
+		C.Width = dimension(Options.Width, "Auto")
+		C.Height = dimension(Options.Height, Options.AspectRatio and "Auto" or 200)
+		C.Title = type(Options.Title) == "string" and Options.Title or (type(Options.Name) == "string" and Options.Name or "")
+		for _, Key in ipairs({"Description", "Icon", "Label", "EmptyText", "LoadingText", "MouseHint", "TouchHint"}) do
+			if type(Options[Key]) == "string" then C[Key] = Options[Key] end
+		end
+		if type(Options.Icon) == "number" then C.Icon = "rbxassetid://" .. tostring(Options.Icon) end
+		C.Description = C.Description or ""
+		C.ControlsPosition = type(Options.ControlsPosition) == "string" and Options.ControlsPosition or "BottomRight"
+		local Dir = Options.AutoRotateDirection
+		C.AutoRotateDirection = (Dir == -1 or Dir == "Left" or Dir == "CounterClockwise") and -1 or 1
+		if Options.AutoFocus == nil and Options.Focused == false then C.AutoFocus = false end
+		C.AnimationsEnabled = C.AnimationsEnabled and OrionLib.AnimationsEnabled ~= false and not C.ReducedMotion
+		if not C.AnimationsEnabled then C.AutoRotate = false end
+		return C
+	end
+	function V:Warn(Key, Message)
+		if self.Warned[Key] then return end
+		self.Warned[Key] = true
+		warn("Orion Viewport (" .. self.Settings.Title .. ") - " .. tostring(Message))
+	end
+	function V:Emit(Key, ...)
+		local Callback = self.Callbacks[Key]
+		if not Callback then return end
+		local Args = table.pack(...)
+		task.defer(function()
+			if self.Dead and Key ~= "OnDestroyed" then return end
+			local Ok, Err = pcall(Callback, self, table.unpack(Args, 1, Args.n))
+			if not Ok then self:Warn(Key, Err) end
+		end)
+	end
+
+	-- Idle components have no frame callback. A short burst of input, a
+	-- transition or visible auto-rotation wakes this one shared clock.
+	local Clock
+	local function sleep(Self)
+		Viewports.Moving[Self] = nil
+		if Clock and not next(Viewports.Moving) then
+			Clock:Disconnect()
+			Clock = nil
+		end
+	end
+	local function tickViews(Dt)
+		for Self in pairs(Viewports.Moving) do
+			if Self.Dead or not Self.Running then
+				sleep(Self)
+			else
+				Self.Elapsed = Self.Elapsed + Dt
+				if not Self.Settings.LowPerformance or Self.Elapsed >= 1 / 30 then
+					local Frame = Self.Elapsed
+					Self.Elapsed = 0
+					if not Self:Step(math.min(Frame, 0.25)) then sleep(Self) end
+				end
+			end
+		end
+	end
+	function V:Wake()
+		if self.Dead or not self.Running then return end
+		Viewports.Moving[self] = true
+		if not Clock then Clock = RunService.RenderStepped:Connect(tickViews) end
+	end
+
+	-- Camera coordinates are in studs and degrees. Zoom is relative to the
+	-- fitted distance, so a portrait/landscape change preserves magnification.
+	local function rotation(S)
+		return CFrame.fromOrientation(math.rad(S.Pitch), math.rad(S.Yaw % 360), math.rad(S.Roll))
+	end
+	local function setAngles(S, R)
+		S.Pitch, S.Yaw, S.Roll = R.X, R.Y, R.Z
+	end
+	local function fromPosition(S, Position)
+		local Offset = Position - S.Focus - S.Pan
+		if Offset.Magnitude < 0.001 then return end
+		S.Base, S.Zoom = Offset.Magnitude, 1
+		S.Pitch = -math.deg(math.asin(math.clamp(Offset.Unit.Y, -1, 1)))
+		S.Yaw = math.deg(math.atan2(Offset.X, Offset.Z))
+	end
+	local function fromCamera(S, Cam)
+		local CF = Cam.CFrame
+		local Pitch, Yaw, Roll = CF:ToOrientation()
+		if not vec(CF.Position) or not vec(CF.LookVector) then return end
+		local Distance = (Cam.Focus.Position - CF.Position).Magnitude
+		if Distance < 0.01 or not (Distance < 1e9) then Distance = 10 end
+		S.Base, S.Zoom, S.Fov = Distance, 1, math.clamp(Cam.FieldOfView, 5, 110)
+		S.Focus, S.Pan = CF.Position + CF.LookVector * Distance, Vector3.zero
+		S.Pitch, S.Yaw, S.Roll = math.deg(Pitch), math.deg(Yaw), math.deg(Roll)
+	end
+	function V:Defaults()
+		local C = self.Settings
+		local S = {Pitch = -12, Yaw = 25, Roll = 0, Focus = C.AutoFocus and self.Center or Vector3.zero, Pan = Vector3.zero,
+			Zoom = 1, Fov = C.FieldOfView, Base = C.AutoFocus and 0 or 10}
+		if C.Camera then fromCamera(S, C.Camera) end
+		if C.CustomFov then S.Fov = C.CustomFov end
+		if C.FocusPoint then S.Focus = C.FocusPoint end
+		if C.CameraPosition then fromPosition(S, C.CameraPosition) end
+		if C.CameraRotation then setAngles(S, C.CameraRotation) end
+		if C.CameraDistance then S.Base = C.CameraDistance end
+		if C.CameraPosition and C.CameraRotation and not C.FocusPoint then
+			S.Focus = C.CameraPosition + rotation(S).LookVector * S.Base
+		end
+		return S
+	end
+	function V:Constrain(S)
+		local C = self.Settings
+		S.Yaw = math.clamp(S.Yaw, C.MinHorizontalAngle, C.MaxHorizontalAngle)
+		S.Pitch = math.clamp(S.Pitch, C.MinVerticalAngle, C.MaxVerticalAngle)
+		S.Zoom = math.clamp(S.Zoom, C.MinZoom, C.MaxZoom)
+		local Limit = math.max(self.Radius, 0.01) * 4
+		if S.Pan.Magnitude > Limit then S.Pan = S.Pan.Unit * Limit end
+	end
+	function V:FitDistance(Fov)
+		local Size = self.ViewportFrame.AbsoluteSize
+		local Aspect = Size.X / math.max(1, Size.Y)
+		if self.HasParts and Size.X >= 1 and Size.Y >= 1 and (self.Settings.AutoResize or not self.Aspect) then
+			self.Aspect = Aspect
+		end
+		local Angle = math.rad(Fov * 0.5)
+		local Half = math.atan(math.tan(Angle) * math.min(1, self.Aspect or Aspect))
+		return self.Radius * self.Settings.Padding / math.max(0.0001, math.sin(Half))
+	end
+	function V:DrawCamera()
+		if self.Dead or not self.Camera then return end
+		local Size = self.ViewportFrame.AbsoluteSize
+		if Size.X < 1 or Size.Y < 1 then return end
+		local S, C = self.Current, self.Settings
+		local Fit = self:FitDistance(S.Fov)
+		local Axis = rotation(S)
+		local Target = S.Focus + S.Pan
+		-- Keep the near plane in front of the bounding sphere even after a
+		-- pan, manual focus change or a transition between distant objects.
+		local Safe = self.Radius + 0.6 + math.max(0, (Target - self.Center):Dot(Axis.LookVector))
+		local Distance = math.max(Safe, math.clamp((S.Base > 0 and S.Base or Fit) / S.Zoom, C.MinDistance, C.MaxDistance))
+		local Eye = Target - Axis.LookVector * Distance
+		if not vec(Eye) then return end
+		-- Very small objects can hit the near plane before they fill the
+		-- frame. Narrow the lens only for automatic fitting in that case.
+		local Lens = S.Fov
+		if S.Base == 0 and Fit < self.Radius + 0.6 and Distance > Fit / S.Zoom then
+			local Scale = Fit / (Distance * S.Zoom)
+			Lens = math.max(1, math.deg(2 * math.atan(math.tan(math.rad(S.Fov / 2)) * Scale)))
+		end
+		local Last = self.Drawn
+		if Last and Last.Zoom == S.Zoom and Last.Distance == Distance and Last.Lens == Lens and Last.Yaw == S.Yaw
+			and Last.Pitch == S.Pitch and Last.Roll == S.Roll and Last.Fov == S.Fov
+			and Last.Focus == S.Focus and Last.Pan == S.Pan then return end
+		self.Camera.CFrame = CFrame.new(Eye) * Axis
+		self.Camera.Focus = CFrame.new(Target)
+		self.Camera.FieldOfView = Lens
+		self.Distance = Distance
+		if Last then
+			if S.Yaw ~= Last.Yaw or S.Pitch ~= Last.Pitch or S.Roll ~= Last.Roll then
+				self:Emit("OnRotationChanged", S.Yaw, S.Pitch, S.Roll)
+			end
+			if S.Zoom ~= Last.Zoom then self:Emit("OnZoomChanged", S.Zoom) end
+			if S.Pan ~= Last.Pan then self:Emit("OnPanChanged", S.Pan) end
+		end
+		self.Drawn = copy(S)
+		self.Drawn.Distance, self.Drawn.Lens = Distance, Lens
+		self:Emit("OnCameraChanged", self.Camera)
+	end
+	function V:Update(Instant)
+		if self.Dead then return end
+		self:Constrain(self.Goal)
+		if Instant or not self.Settings.AnimationsEnabled or not self.Running then
+			self.Current = copy(self.Goal)
+			self:DrawCamera()
+		else
+			self:Wake()
+		end
+	end
+	local function motion(A, B, T, Epsilon)
+		if T == 1 or math.abs(B - A) < Epsilon then return B end
+		return A + (B - A) * T
+	end
+	local function vectorMotion(A, B, T, Epsilon)
+		if T == 1 or (B - A).Magnitude <= Epsilon then return B end
+		local Next = A:Lerp(B, T)
+		-- Vector3 stores floats. Subpixel steps at distant world positions
+		-- can round back to A, in which case the clock must still go idle.
+		return Next == A and B or Next
+	end
+	function V:Step(Dt)
+		local C, S, G = self.Settings, self.Current, self.Goal
+		if self.Dirty then self:Measure(false) end
+		if self.Fade then self:StepFade(Dt) end
+		if self.WheelTime then
+			self.WheelTime = self.WheelTime - Dt
+			if self.WheelTime <= 0 then self:EndWheel(false) end
+		end
+		if self.Dead or not self.Running then return false end
+		G, S = self.Goal, self.Current
+		local Auto = C.AutoRotate and C.AutoRotateSpeed > 0 and self.HasParts and not self.Held and not self.Closing
+		if (C.AutoRotateDirection > 0 and G.Yaw >= C.MaxHorizontalAngle)
+			or (C.AutoRotateDirection < 0 and G.Yaw <= C.MinHorizontalAngle) then Auto = false end
+		if Auto and self.Wait > 0 then
+			self.Wait = math.max(0, self.Wait - Dt)
+		elseif Auto then
+			G.Yaw = G.Yaw + C.AutoRotateSpeed * C.AutoRotateDirection * Dt
+		end
+		local Speed = self.Speed
+		if Speed.Magnitude > 0 then
+			local Decay = math.exp(-C.Damping * Dt)
+			local Delta = Speed * ((1 - Decay) / C.Damping)
+			G.Yaw, G.Pitch = G.Yaw + Delta.X, G.Pitch + Delta.Y
+			self.Speed = Speed.Magnitude < 0.5 and Vector3.zero or Speed * Decay
+		end
+		self:Constrain(G)
+		local T = C.AnimationsEnabled and (1 - math.exp(-18 * C.AnimationSpeed * Dt)) or 1
+		local R = C.SmoothRotation and T or 1
+		S.Yaw = motion(S.Yaw, G.Yaw, R, 0.002)
+		S.Pitch = motion(S.Pitch, G.Pitch, R, 0.002)
+		S.Roll = motion(S.Roll, G.Roll, R, 0.002)
+		S.Fov = motion(S.Fov, G.Fov, T, 0.001)
+		S.Zoom = motion(S.Zoom, G.Zoom, C.SmoothZoom and T or 1, 0.0001)
+		-- Zero is the auto-fit sentinel, never an actual camera distance.
+		if S.Base ~= G.Base then
+			local Fit = self:FitDistance(S.Fov)
+			local From, To = S.Base == 0 and Fit or S.Base, G.Base == 0 and Fit or G.Base
+			local D = motion(From, To, C.SmoothZoom and T or 1, math.max(0.0001, Fit * 0.00001))
+			S.Base = D == To and G.Base or D
+		end
+		local Epsilon = math.max(self.Radius * 0.00001, 0.00001)
+		S.Focus = vectorMotion(S.Focus, G.Focus, T, Epsilon)
+		S.Pan = vectorMotion(S.Pan, G.Pan, C.SmoothPan and T or 1, Epsilon)
+		self:DrawCamera()
+		return Auto or self.Fade or self.Dirty or self.WheelTime or self.Speed.Magnitude > 0
+			or S.Yaw ~= G.Yaw or S.Pitch ~= G.Pitch or S.Roll ~= G.Roll or S.Fov ~= G.Fov
+			or S.Zoom ~= G.Zoom or S.Base ~= G.Base or S.Pan ~= G.Pan or S.Focus ~= G.Focus
+	end
+
+	function V:GetCamera() return self.Camera end
+	function V:GetZoom() return self.Goal.Zoom end
+	function V:SaveCameraState()
+		local State = copy(self.Goal)
+		State.Focused = self.Focused
+		return State
+	end
+	function V:RestoreCameraState(State, Instant)
+		if type(State) ~= "table" or self.Dead then return end
+		for _, Key in ipairs({"Pitch", "Roll", "Yaw", "Zoom", "Base", "Fov"}) do
+			self.Goal[Key] = number(State[Key], self.Goal[Key], -1e12, 1e12)
+		end
+		self.Goal.Fov = math.clamp(self.Goal.Fov, 5, 110)
+		self.Goal.Base = math.clamp(self.Goal.Base, 0, 1e9)
+		if type(State.Focused) == "boolean" then self.Focused = State.Focused end
+		if vec(State.Focus) then self.Goal.Focus = State.Focus end
+		if vec(State.Pan) then self.Goal.Pan = State.Pan end
+		self.Speed = Vector3.zero
+		self:Update(Instant ~= false)
+	end
+	function V:SetCamera(Cam)
+		if typeof(Cam) ~= "Instance" or not Cam:IsA("Camera") then
+			self:Warn("Camera", "Expected a Camera")
+			return
+		end
+		fromCamera(self.Goal, Cam)
+		self.Focused = false
+		self:Update(true)
+	end
+	function V:SetCameraPosition(Position)
+		if vec(Position) then
+			fromPosition(self.Goal, Position)
+			self.Focused = false
+			self:Update()
+		end
+	end
+	function V:SetCameraRotation(Rotation)
+		if vec(Rotation) then
+			self.Speed = Vector3.zero
+			setAngles(self.Goal, Rotation)
+			self:Update()
+		end
+	end
+	function V:SetFocusPoint(Point)
+		if vec(Point) then
+			self.Goal.Focus, self.Goal.Pan = Point, Vector3.zero
+			self.Focused = false
+			self:Update()
+		end
+	end
+	function V:SetFieldOfView(Value)
+		self.Goal.Fov = number(Value, self.Goal.Fov, 5, 110)
+		self:Update()
+	end
+	function V:SetZoom(Value)
+		self.Goal.Zoom = number(Value, self.Goal.Zoom, self.Settings.MinZoom, self.Settings.MaxZoom)
+		self:Update()
+	end
+	function V:SetZoomLimits(A, B)
+		local C = self.Settings
+		A, B = number(A, C.MinZoom, 0.01, 100), number(B, C.MaxZoom, 0.01, 100)
+		C.MinZoom, C.MaxZoom = math.min(A, B), math.max(A, B)
+		self:Update()
+	end
+	function V:Rotate(X, Y)
+		local G = self.Goal
+		G.Yaw = G.Yaw + number(X, 0, -36000, 36000)
+		G.Pitch = G.Pitch + number(Y, 0, -36000, 36000)
+		self:Update()
+	end
+	function V:Pan(X, Y)
+		local R = rotation(self.Goal)
+		self.Goal.Pan = self.Goal.Pan + R.RightVector * number(X, 0, -1e8, 1e8)
+			+ R.UpVector * number(Y, 0, -1e8, 1e8)
+		self:Update()
+	end
+	function V:Focus(Instant)
+		if self.Dead then return end
+		self.Aspect = nil
+		self:Measure(true)
+		local G = self.Goal
+		G.Focus, G.Pan, G.Base, G.Zoom = self.Center, Vector3.zero, 0, 1
+		self.Focused, self.Speed = true, Vector3.zero
+		self:Update(Instant == true)
+	end
+	function V:ResetCamera(Instant)
+		if self.Dead then return end
+		self.Aspect = nil
+		self.Speed, self.Wait = Vector3.zero, self.Settings.AutoRotateDelay
+		local State = self:Defaults()
+		local C = self.Settings
+		if not Instant and C.AnimationsEnabled and self.Running and C.MinHorizontalAngle <= -1e12 and C.MaxHorizontalAngle >= 1e12 then
+			State.Yaw = self.Current.Yaw + ((State.Yaw - self.Current.Yaw + 180) % 360 - 180)
+		end
+		self.Goal, self.Focused = State, C.AutoFocus and not (C.FocusPoint or C.Camera or C.CameraPosition)
+		self:Update(Instant == true)
+		self:Emit("OnCameraReset")
+	end
+
+	-- Clone the archivable children of a non-archivable character without
+	-- ever switching Archivable on the live player. Rebind cross-limb joints.
+	local function cloneCharacter(Source)
+		local Model = Instance.new("Model")
+		Model.Name = Source.Name
+		local Map = {[Source] = Model}
+		local function pair(A, B)
+			Map[A] = B
+			local Children = B:GetChildren()
+			local Index = 0
+			for _, Child in ipairs(A:GetChildren()) do
+				if Child.Archivable then
+					Index = Index + 1
+					local Match = Children[Index]
+					if Match and Match.Name == Child.Name and Match.ClassName == Child.ClassName then pair(Child, Match) end
+				end
+			end
+		end
+		for _, Child in ipairs(Source:GetChildren()) do
+			if Child.Archivable and not Child:IsA("LuaSourceContainer") then
+				local New = Child:Clone()
+				if New then New.Parent = Model pair(Child, New) end
+			end
+		end
+		for Original, New in pairs(Map) do
+			if Original:IsA("JointInstance") or Original:IsA("WeldConstraint") then
+				New.Part0, New.Part1 = Map[Original.Part0], Map[Original.Part1]
+			elseif Original:IsA("Constraint") and not Original:IsA("NoCollisionConstraint") then
+				pcall(function() New.Attachment0, New.Attachment1 = Map[Original.Attachment0], Map[Original.Attachment1] end)
+			end
+		end
+		Model.PrimaryPart = Map[Source.PrimaryPart]
+		return Model
+	end
+	local function supported(Object)
+		return typeof(Object) == "Instance" and (Object:IsA("BasePart") or Object:IsA("Model")
+			or Object:IsA("Accessory") or Object:IsA("Tool")) and not Object:IsA("WorldRoot")
+	end
+	local function hasAsset(Object)
+		return Object:IsA("MeshPart") or Object:IsA("SpecialMesh") or Object:IsA("Decal")
+			or Object:IsA("SurfaceAppearance") or Object:IsA("Clothing") or Object:IsA("ShirtGraphic")
+	end
+	local function prepare(Source, Clone)
+		if not supported(Source) then return nil end
+		local Display = Source
+		if Clone then
+			Display = Source:Clone()
+			if not Display and Source:IsA("Model") then Display = cloneCharacter(Source) end
+		elseif Source.Parent then
+			return nil
+		end
+		if not Display then return nil end
+		local Loadable = hasAsset(Display)
+		for _, Child in ipairs(Display:GetDescendants()) do
+			Loadable = Loadable or hasAsset(Child)
+			if Child:IsA("LuaSourceContainer") or Child:IsA("Sound") then
+				if not Clone then return nil end
+				Child:Destroy()
+			elseif Clone and (Child:IsA("JointInstance") or Child:IsA("WeldConstraint")) then
+				for _, Key in ipairs({"Part0", "Part1"}) do
+					local Part = Child[Key]
+					if Part and Part ~= Display and not Part:IsDescendantOf(Display) then Child[Key] = nil end
+				end
+			elseif Clone and Child:IsA("BasePart") then
+				Child.LocalTransparencyModifier = 0
+			end
+		end
+		if Clone and Display:IsA("BasePart") then Display.LocalTransparencyModifier = 0 end
+		return Display, Loadable
+	end
+
+	-- Asset loading is optional and only starts for visible previews.
+	-- Replacing a scene invalidates the worker before its copies are freed.
+	function V:StopPreload()
+		self.LoadTicket = nil
+		if self.LoadWorker then pcall(task.cancel, self.LoadWorker) end
+		self.LoadWorker, self.Loading = nil, false
+	end
+	function V:Preload()
+		if self.Dead or not self.Running or self.Loading or not self.Settings.ShowLoadingIndicator then return end
+		local Assets, Waiting = {}, {}
+		for _, Item in ipairs(self.Items) do
+			if Item.Display and Item.Loadable and not Item.Loaded then
+				table.insert(Assets, Item.Display)
+				table.insert(Waiting, Item)
+			end
+		end
+		if #Assets == 0 then return end
+		local Ticket = {}
+		self.LoadTicket, self.Loading = Ticket, true
+		self:Status()
+		self.LoadWorker = task.defer(function()
+			if self.LoadTicket ~= Ticket then return end
+			local Ok = pcall(function() game:GetService("ContentProvider"):PreloadAsync(Assets) end)
+			if self.LoadTicket ~= Ticket then return end
+			for _, Item in ipairs(Waiting) do Item.Loaded = true end
+			self.LoadWorker, self.LoadTicket, self.Loading = nil, nil, false
+			self:Status()
+			if not Ok then self:Warn("Preload", "Some preview assets could not be preloaded") end
+		end)
+	end
+
+	function V:Measure(Only)
+		self.Dirty = false
+		if not self.WorldModel then return end
+		local Previous = self.HasParts and self.Radius
+		local Ok, CF, Size
+		if self.WorldModel:FindFirstChildWhichIsA("BasePart", true) then
+			Ok, CF, Size = pcall(self.WorldModel.GetBoundingBox, self.WorldModel)
+		end
+		self.HasParts = Ok and vec(Size) and vec(CF.Position) and Size.Magnitude > 0 or false
+		if self.HasParts then
+			self.Center, self.Dimensions, self.Radius = CF.Position, Size, Size.Magnitude * 0.5
+		else
+			self.Center, self.Dimensions, self.Radius = Vector3.zero, Vector3.zero, 1
+		end
+		if Previous and Previous ~= self.Radius and self.HasParts and self.Current.Base == 0
+			and self.Running and self.Distance and self.Settings.AnimationsEnabled then
+			self.Current.Base = self.Distance * self.Current.Zoom
+		end
+		if self.BeforeFull and self.BeforeFull.Focused then self.BeforeFull.Focus = self.Center end
+		self:Status()
+		if Only then return end
+		if self.Focused then self.Goal.Focus = self.Center end
+		self:Update()
+	end
+	function V:Invalidate()
+		if self.Dead or self.Rebuilding then return end
+		self.Dirty = true
+		self:Wake()
+	end
+	function V:WatchPart(Part)
+		if not Part:IsA("BasePart") or self.PartLinks[Part] then return end
+		local Links = {}
+		self.PartLinks[Part] = Links
+		listen(Links, Part:GetPropertyChangedSignal("Size"), function() self:Invalidate() end)
+		listen(Links, Part:GetPropertyChangedSignal("CFrame"), function()
+			-- Animation poses must not continually shift the orbit pivot.
+			local Rig = self.Animated and self.Animated.Display
+			if not Rig or not Part:IsDescendantOf(Rig) then self:Invalidate() end
+		end)
+	end
+	function V:Allocate()
+		self.Camera = Create("Camera", {Name = "PreviewCamera", Parent = self.ViewportFrame, CameraType = Enum.CameraType.Scriptable})
+		self.ViewportFrame.CurrentCamera = self.Camera
+		self.WorldModel = Create("WorldModel", {Name = "PreviewWorld", Parent = self.ViewportFrame})
+		self.Drawn = nil
+		local World = self.WorldModel
+		listen(self.WorldLinks, World.DescendantAdded, function(Part)
+			if self.WorldModel == World and Part:IsA("BasePart") and Part:IsDescendantOf(World) then
+				self:WatchPart(Part)
+				self:Invalidate()
+			end
+		end)
+		listen(self.WorldLinks, World.DescendantRemoving, function(Part)
+			if self.WorldModel ~= World then return end
+			local Links = self.PartLinks[Part]
+			if Links then
+				disconnect(Links)
+				self.PartLinks[Part] = nil
+				self:Invalidate()
+			end
+		end)
+		listen(self.WorldLinks, World.ChildRemoved, function(Child)
+			if self.Rebuilding or self.Dead or self.WorldModel ~= World then return end
+			for I, Item in ipairs(self.Items) do
+				if Item.Display == Child and Child.Parent ~= World then
+					self:StopPreload()
+					if self.PendingItems then
+						local At = table.find(self.PendingItems, Item)
+						if At then table.remove(self.PendingItems, At) end
+					end
+					table.remove(self.Items, I)
+					self:CancelInput()
+					if Item == self.Animated then self:StopAnimation() end
+					self.Object = self:GetObject()
+					self:Invalidate()
+					self:Preload()
+					self:Emit("OnObjectRemoved", Child, Item.Source)
+					self:Emit("OnObjectChanged", self:GetObjects())
+					break
+				end
+			end
+		end)
+	end
+	function V:StopAnimation()
+		if self.Track then
+			pcall(function() self.Track:Stop(0) self.Track:Destroy() end)
+			self.Track, self.Animated, self.TrackSpeed = nil, nil, nil
+		end
+		if self.OwnAnimation then self.OwnAnimation:Destroy() self.OwnAnimation = nil end
+		self.Playback, self.SavedTrack = nil, nil
+	end
+	function V:PlayAnimation(Animation, Index, Looped, Speed)
+		if self.Dead then return end
+		local Item = self.Items[Index or 1]
+		if not Item or not Item.Display or not self.Settings.CloneObject then return end
+		local Rig = Item.Display
+		local Controller = Rig:FindFirstChildWhichIsA("Humanoid", true) or Rig:FindFirstChildWhichIsA("AnimationController", true)
+		if not Controller then self:Warn("Rig", "The model needs a Humanoid or AnimationController") return end
+		local Animator = Controller:FindFirstChildOfClass("Animator") or Create("Animator", {Parent = Controller})
+		local Asset = Animation
+		if type(Asset) == "string" or type(Asset) == "number" then
+			local Id = tostring(Asset):match("^rbxassetid://(%d+)$") or tostring(Asset):match("^(%d+)$")
+			if not Id then self:Warn("Asset", "Invalid animation ID") return end
+			Asset = Create("Animation", {AnimationId = "rbxassetid://" .. Id})
+		end
+		if typeof(Asset) ~= "Instance" or not Asset:IsA("Animation") then return end
+		local Ok, Track = pcall(Animator.LoadAnimation, Animator, Asset)
+		if not Ok or not Track then
+			if Asset ~= Animation then Asset:Destroy() end
+			self:Warn("Animation", Track or "The animation could not be loaded")
+			return
+		end
+		self:StopAnimation()
+		if Asset ~= Animation then self.OwnAnimation = Asset end
+		self.Animated, self.Track = Item, Track
+		Speed = number(Speed, 1, 0, 8)
+		self.Playback = {Animation, Index or 1, Looped ~= false, Speed}
+		Track.Looped = Looped ~= false
+		if not self.Running then self.TrackSpeed = Speed end
+		local Started, Err = pcall(Track.Play, Track, 0.1, 1, self.Running and Speed or 0)
+		if not Started then self:StopAnimation() self:Warn("Animation", Err) return end
+		return Track
+	end
+	function V:DisposeItem(Item)
+		if Item == self.Animated then self:StopAnimation() end
+		local Display = Item.Display
+		if Display then
+			if self.Settings.CloneObject then Display:Destroy()
+			elseif Display.Parent == self.WorldModel then Display.Parent = nil end
+			Item.Display = nil
+		end
+	end
+	function V:ReleaseWorld()
+		if not self.WorldModel then return end
+		self:FinishFade()
+		self:StopPreload()
+		self.Rebuilding = true
+		disconnect(self.WorldLinks)
+		for _, Links in pairs(self.PartLinks) do disconnect(Links) end
+		table.clear(self.PartLinks)
+		local Saved = self.Playback
+		for _, Item in ipairs(self.Items) do self:DisposeItem(Item) end
+		self.SavedTrack = Saved
+		self.ViewportFrame.CurrentCamera = nil
+		self.Camera:Destroy()
+		self.WorldModel:Destroy()
+		self.WorldModel, self.Camera, self.Object, self.Rebuilding = nil, nil, nil, false
+	end
+	function V:GetObjects()
+		local Objects = {}
+		for _, Item in ipairs(self.Items) do
+			if Item.Display then table.insert(Objects, Item.Display) end
+		end
+		return Objects
+	end
+	function V:GetObject()
+		return self.Items[1] and self.Items[1].Display
+	end
+	function V:Sources()
+		local Sources = {}
+		for _, Item in ipairs(self.PendingItems or self.Items) do table.insert(Sources, Item.Source) end
+		return Sources
+	end
+
+	function V:Commit(Next, Reopening)
+		self:StopPreload()
+		self.Rebuilding = true
+		local First = not self.HasParts
+		local Playing = self.Playback or self.SavedTrack
+		local AnimatedSource = self.Animated and self.Animated.Source
+		if not AnimatedSource and Playing and self.Items[Playing[2]] then AnimatedSource = self.Items[Playing[2]].Source end
+		self.SavedTrack = nil
+		local Existing, Retained = {}, {}
+		for _, Item in ipairs(Next) do Retained[Item] = true end
+		for _, Item in ipairs(self.Items) do
+			Existing[Item] = true
+			if not Retained[Item] then
+				if not Reopening then self:Emit("OnObjectRemoved", Item.Display, Item.Source) end
+				self:DisposeItem(Item)
+			end
+		end
+		local Installed = {}
+		for _, Item in ipairs(Next) do
+			local New = not Existing[Item]
+			local Ok = true
+			if self.WorldModel and New then
+				Ok = (self.Settings.CloneObject or not Item.Display.Parent)
+					and pcall(function() Item.Display.Parent = self.WorldModel end)
+			end
+			if Ok then
+				table.insert(Installed, Item)
+				if New and not Reopening then self:Emit("OnObjectAdded", Item.Display, Item.Source) end
+			else
+				self:DisposeItem(Item)
+				self:Warn("Parent", "An object could not be placed in the preview")
+			end
+		end
+		self.Items, self.Rebuilding = Installed, false
+		self.Object = self:GetObject()
+		self:Measure(true)
+		local C = self.Settings
+		if not Reopening and (First or not C.PreserveState) then
+			self.Goal = self:Defaults()
+			self.Focused = C.AutoFocus and not (C.Camera or C.FocusPoint or C.CameraPosition)
+		elseif self.Focused then
+			self.Goal.Focus = self.Center
+		end
+		self:Update(First or Reopening or self.Fade == 1)
+		self:Preload()
+		if not Reopening then self:Emit("OnObjectChanged", self:GetObjects()) end
+		if Playing and AnimatedSource then
+			for I, Item in ipairs(Installed) do
+				if Item.Source == AnimatedSource then
+					Playing[2] = I
+					if not self.Track then
+						if self.WorldModel then self:PlayAnimation(table.unpack(Playing)) else self.SavedTrack = Playing end
+					end
+					break
+				end
+			end
+		end
+		if C.AutoRotate then self:Wake() end
+	end
+	function V:FinishFade()
+		local Pending = self.PendingItems
+		self.PendingItems, self.Fade = nil, nil
+		if Pending then self:Commit(Pending) end
+		self.ViewportFrame.ImageTransparency = self.Settings.ImageTransparency
+	end
+	function V:StepFade(Dt)
+		local Amount = Dt * 6 * self.Settings.AnimationSpeed
+		if self.PendingItems then
+			self.Fade = math.min(1, self.Fade + Amount)
+			if self.Fade == 1 then
+				local Next = self.PendingItems
+				self.PendingItems = nil
+				self:Commit(Next)
+			end
+		else
+			self.Fade = math.max(0, self.Fade - Amount)
+		end
+		local A = self.Settings.ImageTransparency
+		self.ViewportFrame.ImageTransparency = A + (1 - A) * self.Fade
+		if self.Fade == 0 then self.Fade = nil end
+	end
+	function V:Replace(Sources, Force, Reopening)
+		if self.Dead then return end
+		local C, Next, Seen = self.Settings, {}, {}
+		local Pool, Originals = {}, {}
+		for _, Item in ipairs(self.Items) do
+			if Item.Display then Originals[Item.Display] = Item.Source end
+		end
+		if not Force then
+			for _, Item in ipairs(self.Items) do Pool[Item.Source] = Item end
+			for _, Item in ipairs(self.PendingItems or {}) do Pool[Item.Source] = Item end
+		end
+		for _, Given in ipairs(Sources) do
+			local Source = Originals[Given] or Given
+			if supported(Source) then
+				if not Seen[Source] then
+					Seen[Source] = true
+					local Item = Pool[Source]
+					if not Item then
+						if self.WorldModel then
+							local Ok, Display, Loadable = pcall(prepare, Source, C.CloneObject)
+							if Ok and Display then Item = {Source = Source, Display = Display, Loadable = Loadable} end
+						else
+							Item = {Source = Source}
+						end
+					end
+					if Item then table.insert(Next, Item)
+					else self:Warn("Clone", "Cannot copy this object. Direct previews require an unparented, script-free instance.") end
+				end
+			else
+				self:Warn("Object", "Expected a BasePart, Model, Accessory or Tool")
+			end
+		end
+		if #Sources > 0 and #Next == 0 and not Reopening then return false end
+		local Previous = self.PendingItems or self.Items
+		local Same = #Next == #Previous
+		for I, Item in ipairs(Next) do if Previous[I] ~= Item then Same = false break end end
+		if Same and not Reopening and not Force then return true end
+		self:CancelInput()
+		for _, Item in ipairs(self.PendingItems or {}) do
+			if not table.find(self.Items, Item) and not table.find(Next, Item) then self:DisposeItem(Item) end
+		end
+		self.PendingItems = nil
+		if C.ObjectFade and C.AnimationsEnabled and self.Running and not Reopening and (#self.Items > 0 or #Next > 0) then
+			if #self.Items == 0 then
+				self.Fade = 1
+				self.ViewportFrame.ImageTransparency = 1
+				self:Commit(Next)
+			else
+				self.PendingItems, self.Fade = Next, self.Fade or 0
+			end
+			self:Wake()
+		else
+			self.Fade = nil
+			self.ViewportFrame.ImageTransparency = C.ImageTransparency
+			self:Commit(Next, Reopening)
+		end
+		return true
+	end
+	function V:SetObjects(Objects)
+		if type(Objects) ~= "table" or typeof(Objects) == "Instance" then
+			self:Warn("Objects", "Objects must be an array")
+			return false
+		end
+		return self:Replace(Objects)
+	end
+	function V:SetObject(Object)
+		if Object == nil then return self:ClearObjects() end
+		return self:Replace({Object})
+	end
+	function V:AddObject(Object)
+		if not supported(Object) then self:Warn("Object", "Unsupported object") return false end
+		local Sources = self:Sources()
+		table.insert(Sources, Object)
+		return self:Replace(Sources)
+	end
+	function V:RemoveObject(Object)
+		if Object == nil then return false end
+		local Sources = self:Sources()
+		for I, Item in ipairs(self.PendingItems or self.Items) do
+			if Object == Item.Source or Object == Item.Display or Object == I then
+				table.remove(Sources, I)
+				return self:Replace(Sources)
+			end
+		end
+		return false
+	end
+	function V:ClearObjects() return self:Replace({}) end
+	function V:Refresh()
+		if self.Dead then return end
+		if not self.Settings.CloneObject then self:Measure(false) return true end
+		return self:Replace(self:Sources(), true)
+	end
+
+	-- A gesture is captured only on the preview surface. The same window
+	-- gesture slot as sliders, dragging and resizing prevents competing edits.
+	local Mouse2, Mouse3 = Enum.UserInputType.MouseButton2, Enum.UserInputType.MouseButton3
+	local Wheel, MouseMove = Enum.UserInputType.MouseWheel, Enum.UserInputType.MouseMovement
+	local Captures = {}
+	local function point(Input)
+		return Vector2.new(Input.Position.X, Input.Position.Y)
+	end
+	local function distance(A, B)
+		local DX, DY = A.X - B.X, A.Y - B.Y
+		return math.sqrt(DX * DX + DY * DY)
+	end
+	local function inside(Frame, P)
+		local At, Size = Frame.AbsolutePosition, Frame.AbsoluteSize
+		return P.X >= At.X and P.Y >= At.Y and P.X < At.X + Size.X and P.Y < At.Y + Size.Y
+	end
+	local function onButton(Self, Position)
+		for _, Button in pairs(Self.Buttons) do
+			if Button.Visible and inside(Button, Position) then return true end
+		end
+		return false
+	end
+	local function onTop(Self, P)
+		if Viewports.Modal then return Viewports.Modal == Self end
+		if Self.Record.Search.Open or Self.Record.Search.Moving or (Switcher and Switcher.Visible) then return false end
+		for I = #Windows.Stack, 1, -1 do
+			local Window = Windows.Stack[I]
+			if Window.Ready and not Window.Hidden and Window.Frame.Visible and inside(Window.Frame, P) then
+				return Self.Record == Window
+			end
+		end
+		return false
+	end
+	function Viewports.OverControl(Record, Input)
+		if not Record.Views or (Input.UserInputType ~= MouseButton and Input.UserInputType ~= Mouse2
+			and Input.UserInputType ~= Mouse3 and Input.UserInputType ~= Touch) then return false end
+		for Self in pairs(Record.Views) do
+			if Self.Running and inside(Self.Surface, Input.Position) and inside(Self.Page, Input.Position)
+				and (Self.Hit.Visible or onButton(Self, Input.Position)) then return true end
+		end
+		return false
+	end
+	function V:EndWheel(Cancelled)
+		if not self.WheelTime then return end
+		self.WheelTime = nil
+		self:Emit("OnInteractionEnded", Cancelled)
+	end
+	function V:Unhover()
+		self:EndWheel(false)
+		if Viewports.Wheel[self.Page] == self then Viewports.Wheel[self.Page] = nil end
+	end
+	function V:Manual()
+		local C = self.Settings
+		self.Wait = C.AutoRotateDelay
+		if C.AutoRotate and not C.ResumeAutoRotate then self:SetAutoRotate(false) end
+	end
+	function V:ZoomBy(Factor)
+		self:Manual()
+		self:SetZoom(self.Goal.Zoom * math.clamp(Factor, 0.01, 100))
+	end
+	function V:Hover(Input)
+		local C, Kind = self.Settings, Input.UserInputType
+		if Kind ~= Wheel and Kind ~= MouseMove then return end
+		if not self.Running or not self.HasParts or not self.Interactive or not C.MouseSupport or not C.MouseZoom
+			or not C.ScrollWheelZoom or not onTop(self, Input.Position) then
+			self:Unhover()
+			return
+		end
+		self:SetHint(false)
+		if not self.Full then Viewports.Wheel[self.Page] = self end
+		if Kind == Wheel and not self.TouchMode and not self.Closing then
+			if not self.Held then
+				if not self.WheelTime then self:Emit("OnInteractionStarted", Kind) end
+				self.WheelTime = 0.12
+				self:Wake()
+			end
+			ScrollMotion.Stop(self.Page)
+			self:ZoomBy(math.exp(number(Input.Position.Z, 0, -8, 8) * C.ZoomSensitivity))
+		end
+	end
+	function V:FinishInput(Cancelled)
+		if not self.Held then return end
+		local Window = self.Record.Frame
+		if Gestures[Window] == self.Gesture then Gestures[Window] = nil end
+		if self.Record.Viewing == self then self.Record.Viewing = nil end
+		if self.WasScrolling ~= nil then
+			self.Page.ScrollingEnabled = self.WasScrolling
+			self.WasScrolling = nil
+		end
+		local C = self.Settings
+		if not Cancelled and self.Rotated and not self.Panning and C.AnimationsEnabled
+			and C.RotationInertia and (not self.TouchMode or C.TouchInertia) and os.clock() - self.LastMove < 0.12 then
+			self.Speed = self.Velocity * (self.TouchMode and C.TouchInertiaStrength or C.InertiaStrength)
+		else
+			self.Speed = Vector3.zero
+		end
+		self.Held, self.TouchMode, self.Gesture, self.Panning = false, false, nil, nil
+		self.Wait = C.AutoRotateDelay
+		self:Emit("OnInteractionEnded", Cancelled)
+		self:Wake()
+	end
+	function V:CancelInput()
+		self:EndWheel(true)
+		self:Unhover()
+		self.LastTap, self.Speed = nil, Vector3.zero
+		for _, P in ipairs(self.Points) do
+			Captures[P.Key] = nil
+			if P.Link then P.Link:Disconnect() end
+			if self.TouchMode then self:Emit("OnTouchEnded", P.Input, true) end
+		end
+		table.clear(self.Points)
+		self:FinishInput(true)
+	end
+	function V:Release(P, Cancelled)
+		if not Captures[P.Key] or Captures[P.Key] ~= P then return end
+		if Cancelled then self:CancelInput() return end
+		Captures[P.Key] = nil
+		if P.Link then P.Link:Disconnect() end
+		table.remove(self.Points, table.find(self.Points, P))
+		if self.TouchMode then self:Emit("OnTouchEnded", P.Input, false) end
+		if #self.Points > 0 then
+			local Left = self.Points[1]
+			Left.Start, Left.Pos = point(Left.Input), point(Left.Input)
+			self.Dragged, self.Rotated = false, false
+			self.Velocity, self.LastMove = Vector3.zero, os.clock()
+			return
+		end
+		local C, Now = self.Settings, os.clock()
+		if not self.Multi and not self.Dragged and not self.Panning and Now - P.Time < 0.35
+			and ((self.TouchMode and C.DoubleTapReset) or (not self.TouchMode and C.DoubleClickReset)) then
+			local Last = self.LastTap
+			if Last and Last.Touch == self.TouchMode and Now - Last.Time < 0.36 and distance(Last.Pos, P.Pos) < (self.TouchMode and 26 or 10) then
+				self.LastTap = nil
+				self:ResetCamera()
+			else
+				self.LastTap = {Pos = P.Pos, Time = Now, Touch = self.TouchMode}
+			end
+		else
+			self.LastTap = nil
+		end
+		self:FinishInput(false)
+	end
+	function V:Begin(Input)
+		local Kind, C = Input.UserInputType, self.Settings
+		if not self.Interactive or not self.Running or self.Dead or self.Closing or not self.HasParts then return end
+		local IsTouch = Kind == Touch
+		local Pan = Kind == Mouse2 or Kind == Mouse3
+		if IsTouch then
+			if not C.MobileSupport or not (C.TouchRotation or C.PinchToZoom or C.TwoFingerPan or C.DoubleTapReset) then return end
+		elseif not C.MouseSupport or not ((Kind == MouseButton and (C.MouseRotation or C.DoubleClickReset)) or (Pan and C.MousePan)) then
+			return
+		end
+		if not onTop(self, Input.Position) or not inside(self.Surface, Input.Position) or onButton(self, Input.Position)
+			or (not self.Full and not inside(self.Page, Input.Position)) then return end
+		local Key = IsTouch and Input or MouseButton
+		if Captures[Key] or Pointers[Key] then return end
+		local Window = self.Record.Frame
+		if self.Held then
+			if not IsTouch or not self.TouchMode or #self.Points >= 2 then return end
+			self.Points[1].Pos = point(self.Points[1].Input)
+			self.Multi, self.LastTap, self.Velocity = true, nil, Vector3.zero
+			self.Rotated = false
+		else
+			if Gestures[Window] then return end
+			FocusWindow(self.Record)
+			self.Record.Viewing = self
+			self.Held, self.TouchMode, self.Panning, self.Multi, self.Dragged = true, IsTouch, Pan, false, false
+			self.Rotated = false
+			self.Gesture = {Release = function() self:CancelInput() end}
+			Gestures[Window] = self.Gesture
+			self:Unhover()
+			if not self.Full then
+				self.WasScrolling = self.Page.ScrollingEnabled
+				ScrollMotion.Stop(self.Page)
+				pcall(function() self.Page:ResetScrollVelocity() end)
+				self.Page.ScrollingEnabled = false
+			end
+			self.Speed, self.Velocity, self.LastMove = Vector3.zero, Vector3.zero, os.clock()
+			self:SetHint(IsTouch)
+			self:Manual()
+			self:Emit("OnInteractionStarted", Kind)
+		end
+		local Pos = point(Input)
+		local P = {Key = Key, Input = Input, Start = Pos, Pos = Pos, Time = os.clock(), Owner = self}
+		table.insert(self.Points, P)
+		Captures[Key] = P
+		if IsTouch then
+			P.Link = Input:GetPropertyChangedSignal("UserInputState"):Connect(function()
+				local State = Input.UserInputState
+				if State == Enum.UserInputState.End or State == Enum.UserInputState.Cancel then
+					self:Release(P, State == Enum.UserInputState.Cancel)
+				end
+			end)
+			self:Emit("OnTouchStarted", Input)
+		end
+	end
+	local function dragPan(Self, DX, DY, Factor)
+		local Height = math.max(1, Self.Surface.AbsoluteSize.Y)
+		local PerPixel = 2 * (Self.Distance or 1) * math.tan(math.rad(Self.Current.Fov * 0.5)) / Height
+		PerPixel = PerPixel * Self.Settings.PanSensitivity * Factor
+		Self:Pan(-DX * PerPixel, DY * PerPixel)
+	end
+	function V:MovePoint(P, Input)
+		local C, Pos, Before = self.Settings, point(Input), P.Pos
+		local DX, DY = Pos.X - Before.X, Pos.Y - Before.Y
+		if #self.Points == 2 then
+			local Other = self.Points[self.Points[1] == P and 2 or 1].Pos
+			local A, B = distance(Before, Other), distance(Pos, Other)
+			P.Pos, self.Dragged = Pos, true
+			if C.PinchToZoom and A > 4 and B > 4 then
+				self:ZoomBy((B / A) ^ C.PinchSensitivity)
+			end
+			if C.TwoFingerPan then dragPan(self, DX / 2, DY / 2, C.TouchPanSensitivity) end
+			return
+		end
+		local Threshold = self.TouchMode and C.TouchMovementThreshold or C.MouseMovementThreshold
+		if not self.Dragged and distance(Pos, P.Start) < Threshold then return end
+		self.Dragged, P.Pos = true, Pos
+		if self.Panning then dragPan(self, DX, DY, C.MouseSensitivity) return end
+		if (self.TouchMode and not C.TouchRotation) or (not self.TouchMode and not C.MouseRotation) then return end
+		local Gain = C.RotationSensitivity * (self.TouchMode and C.TouchSensitivity * C.TouchRotationSpeed or C.MouseSensitivity)
+		local X, Y = C.InvertX, C.InvertY
+		if self.TouchMode then X, Y = X ~= C.InvertTouchX, Y ~= C.InvertTouchY end
+		local Delta = Vector3.new(DX * (X and 1 or -1), DY * (Y and -1 or 1), 0) * Gain
+		local Now = os.clock()
+		local Dt = math.clamp(Now - self.LastMove, 1 / 240, 0.12)
+		self.LastMove = Now
+		local Velocity = Delta / Dt
+		self.Rotated = true
+		if Velocity.Magnitude > 600 then Velocity = Velocity.Unit * 600 end
+		self.Velocity = self.Velocity:Lerp(Velocity, 1 - math.exp(-22 * Dt))
+		self:Rotate(Delta.X, Delta.Y)
+	end
+	AddConnection(UIS.InputChanged, function(Input)
+		local P = Captures[Input.UserInputType == MouseMove and MouseButton or Input]
+		if P then P.Owner:MovePoint(P, Input) end
+	end)
+	AddConnection(UIS.InputEnded, function(Input)
+		local P = Captures[Input.UserInputType == Touch and Input or MouseButton]
+		if P and Input.UserInputType == P.Input.UserInputType then
+			P.Owner:Release(P, Input.UserInputState == Enum.UserInputState.Cancel)
+		end
+	end)
+
+	-- The outer slot never leaves its UIListLayout. Only the card moves into
+	-- a fullscreen modal, retaining the original WorldModel and camera.
+	local function label(Parent, Name, Size, Bold)
+		return SetProps(MakeElement("Label", "", Size), {
+			Name = Name, Parent = Parent, RichText = false, TextTruncate = Enum.TextTruncate.AtEnd,
+			Font = Bold and Enum.Font.GothamBold or Enum.Font.GothamSemibold, ZIndex = 2
+		})
+	end
+	function V:ApplyTheme()
+		if self.Dead then return end
+		local C, Theme = self.Settings, OrionLib.Themes[OrionLib.SelectedTheme]
+		self.Background.BackgroundColor3 = C.BackgroundColor or (C.BackgroundGradient and Color3.new(1, 1, 1) or Theme.Second)
+		self.Background.BackgroundTransparency = C.BackgroundTransparency
+		self.Border.Color = C.BorderColor or Theme.Stroke
+		self.TitleLabel.TextColor3, self.Icon.ImageColor3 = Theme.Text, Theme.Text
+		self.DescriptionLabel.TextColor3, self.Hint.TextColor3, self.Message.TextColor3 = Theme.TextDark, Theme.TextDark, Theme.TextDark
+		self.Caption.TextColor3 = Theme.Text
+		for _, Line in ipairs(self.ExpandIcon:GetChildren()) do Line.BackgroundColor3 = Theme.Text end
+		for Key, Button in pairs(self.Buttons) do
+			Button.BackgroundColor3 = Key == "AutoRotate" and C.AutoRotate and Theme.Stroke or Theme.Main
+			Button.TextColor3, Button.UIStroke.Color = Theme.Text, Theme.Stroke
+		end
+		if self.Overlay then self.Overlay.BackgroundColor3 = Theme.Main end
+	end
+	function V:Status()
+		local C = self.Settings
+		self.Message.Visible = (self.Loading and C.ShowLoadingIndicator) or (not self.Loading and not self.HasParts and C.ShowEmptyState)
+		self.Message.Text = self.Loading and (C.LoadingText or "Loading…") or (C.EmptyText or "No 3D object")
+		self.Hit.Visible = self.Interactive and self.HasParts and not self.Paused and (C.MobileSupport or C.MouseSupport)
+		self.Hint.Visible = C.ShowInteractionHints and self.Interactive and self.HasParts and self.Hint.Size.Y.Offset > 0
+	end
+	function V:SetHint(Mobile)
+		local C = self.Settings
+		self.UsingTouch = Mobile
+		self.Hint.Text = Mobile and (C.TouchHint or "Drag to rotate · Pinch to zoom") or (C.MouseHint or "Drag to rotate · Scroll to zoom")
+	end
+	local function controls(Self, Width, Height)
+		local C = Self.Settings
+		local Enabled = C.ShowControls and not Self.Paused
+		local Use = {
+			Fullscreen = Self.Full or (Enabled and C.Fullscreen and C.ShowFullscreenButton and (not Self.UsingTouch or C.MobileFullscreen)),
+			Reset = Enabled and C.ShowResetButton, ZoomIn = Enabled and C.ShowZoomButtons,
+			ZoomOut = Enabled and C.ShowZoomButtons, AutoRotate = Enabled and C.ShowAutoRotateButton and C.AnimationsEnabled
+		}
+		-- Wrap the controls first. Only shrink their hit areas when explicit
+		-- size limits leave no room for the requested number of buttons.
+		local Total, Capacity = 0, 1
+		for _, On in pairs(Use) do if On then Total = Total + 1 end end
+		for N = 1, Total do
+			Capacity = math.max(Capacity, math.floor(math.min((Width - 8) / N, (Height - 8) / math.ceil(Total / N))) - 4)
+		end
+		local Size = math.min(math.max(TouchEnabled and 40 or 24, C.ControlsSize), Capacity)
+		local Gap, Count = Size + 4, 0
+		local Columns = math.max(1, math.floor((Width - 8) / Gap))
+		local Rows = math.max(1, math.floor((Height - 8) / Gap))
+		local Left = C.ControlsPosition:find("Left", 1, true)
+		local Top = C.ControlsPosition:find("Top", 1, true)
+		for _, Key in ipairs({"Fullscreen", "Reset", "ZoomIn", "ZoomOut", "AutoRotate"}) do
+			local Button = Self.Buttons[Key]
+			Button.Visible = Use[Key] and (Count < Rows * Columns)
+			if Button.Visible then
+				Button.TextSize = math.clamp(math.floor(Size * 0.65), 8, 20)
+				local X, Y = Count % Columns * Gap + 6, math.floor(Count / Columns) * Gap + 6
+				Button.Size = UDim2.fromOffset(Size, Size)
+				Button.Position = UDim2.new(Left and 0 or 1, Left and X or -X - Size, Top and 0 or 1, Top and Y or -Y - Size)
+				Count = Count + 1
+			end
+		end
+		Self.Buttons.Fullscreen.Text = Self.Full and "×" or ""
+		Self.ExpandIcon.Visible = not Self.Full
+	end
+	function V:LayoutCard()
+		if self.Dead then return end
+		local C, Size = self.Settings, self.Card.AbsoluteSize
+		local W, H = Size.X, Size.Y
+		if W < 1 or H < 1 then return end
+		local Y = 0
+		local Title = (C.ShowTitle and C.Title ~= "") or C.Icon ~= nil
+		self.TitleLabel.Visible, self.Icon.Visible = Title and C.ShowTitle, C.Icon ~= nil
+		if Title then
+			local X = C.Icon and 36 or 11
+			self.TitleLabel.Position = UDim2.fromOffset(X, 5)
+			self.TitleLabel.Size = UDim2.new(1, -X - 8, 0, 21)
+			Y = 28
+		end
+		self.DescriptionLabel.Visible = C.ShowDescription and C.Description ~= "" and H >= 122
+		if self.DescriptionLabel.Visible then
+			self.DescriptionLabel.Position = UDim2.fromOffset(11, Y)
+			self.DescriptionLabel.Size = UDim2.new(1, -22, 0, 20)
+			Y = Y + 21
+		end
+		local Footer = C.ShowInteractionHints and self.Interactive and H - Y > 95 and 23 or 0
+		self.Hint.Position = UDim2.new(0, 10, 1, -Footer)
+		self.Hint.Size = UDim2.new(1, -20, 0, Footer)
+		self.Hint.Visible = Footer > 0 and self.HasParts
+		self.Surface.Position = UDim2.fromOffset(0, Y)
+		self.Surface.Size = UDim2.new(1, 0, 1, -Y - Footer)
+		controls(self, W, H - Y - Footer)
+		self:CheckVisible()
+		if self.Running then self:DrawCamera() end
+	end
+	function V:Layout()
+		if self.Dead or self.Sizing then return end
+		self.Sizing = true
+		local C = self.Settings
+		local Available = math.max(1, self.Container.AbsoluteSize.X)
+		local W = math.min(Available, math.clamp(pixels(C.Width, Available, Available), C.MinWidth, C.MaxWidth))
+		local H = math.clamp(pixels(C.Height, self.Page.AbsoluteSize.Y, W / C.AspectRatio), C.MinHeight, C.MaxHeight)
+		W, H = math.max(1, math.floor(W)), math.max(1, math.floor(H))
+		self.Width, self.Height = W, H
+		if self.Container.Size.Y.Offset ~= H then self.Container.Size = UDim2.new(1, 0, 0, H) end
+		if not self.Full then
+			self.Card.Position = UDim2.fromOffset(0, 0)
+			self.Card.Size = UDim2.fromOffset(W, H)
+			self:LayoutCard()
+		end
+		self.Sizing = false
+	end
+	local function addButton(Self, Key, Text, Handler)
+		local Button = SetChildren(SetProps(MakeElement("Button"), {
+			Name = Key, Parent = Self.Surface, BackgroundTransparency = 0.12, Active = true,
+			Text = Text, Font = Enum.Font.GothamBold, TextSize = 20, ZIndex = 5
+		}), {MakeElement("Corner", 0, 5), MakeElement("Stroke")})
+		Button.UIStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		Self.Buttons[Key] = Button
+		local function feedback(Alpha)
+			if Self.Dead then return end
+			if Self.Feedback[Key] then Self.Feedback[Key]:Cancel() end
+			if Self.Settings.AnimationsEnabled then
+				local Tween = TweenService:Create(Button, TweenInfo.new(0.12, Enum.EasingStyle.Quad), {BackgroundTransparency = Alpha})
+				Self.Feedback[Key] = Tween
+				Tween:Play()
+			else
+				Button.BackgroundTransparency = Alpha
+			end
+		end
+		listen(Self.Links, Button.MouseEnter, function() feedback(0.04) end)
+		listen(Self.Links, Button.MouseLeave, function() feedback(0.12) end)
+		listen(Self.Links, Button.MouseButton1Down, function() feedback(0.36) end)
+		listen(Self.Links, Button.MouseButton1Up, function() feedback(0.12) end)
+		listen(Self.Links, Button.Activated, function()
+			if Self.Dead or not Button.Visible or (Viewports.Modal and Viewports.Modal ~= Self) then return end
+			FocusWindow(Self.Record)
+			Handler()
+		end)
+	end
+	function V:Build(Parent)
+		local C = self.Settings
+		local Slot = SetProps(MakeElement("TFrame"), {
+			Name = "Viewport", Parent = Parent, Size = UDim2.new(1, 0, 0, 200), Visible = C.Visible
+		})
+		self.Container = Slot
+		self.Card = SetProps(MakeElement("TFrame"), {Name = "ViewportCard", Parent = Slot, Size = UDim2.fromScale(1, 1)})
+		self.Background = SetProps(MakeElement("RoundFrame", Color3.new(1, 1, 1), 0, C.CornerRadius), {
+			Parent = self.Card, Name = "Background", Size = UDim2.fromScale(1, 1)
+		})
+		self.Border = SetProps(MakeElement("Stroke"), {
+			Parent = self.Background, Enabled = C.BorderThickness > 0, Thickness = C.BorderThickness
+		})
+		if C.BackgroundGradient then
+			self.Gradient = Create("UIGradient", {Parent = self.Background, Color = C.BackgroundGradient, Rotation = 90})
+		end
+		self.TitleLabel = label(self.Card, "Title", 15, true)
+		self.DescriptionLabel = label(self.Card, "Description", 12)
+		self.TitleLabel.Text, self.DescriptionLabel.Text = C.Title, C.Description
+		self.Icon = Create("ImageLabel", {
+			Parent = self.Card, BackgroundTransparency = 1, Name = "Icon", Image = GetIcon(C.Icon) or C.Icon or "",
+			Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(10, 7), ZIndex = 2
+		})
+		self.Hint = label(self.Card, "Hint", 12)
+		self:SetHint(UIS:GetLastInputType() == Touch or (TouchEnabled and not UIS.KeyboardEnabled))
+		self.Surface = SetProps(MakeElement("TFrame"), {
+			Parent = self.Card, Name = "Preview", ZIndex = 2, ClipsDescendants = true, Size = UDim2.fromScale(1, 1)
+		})
+		self.ViewportFrame = Create("ViewportFrame", {
+			Parent = self.Surface, Name = "ViewportFrame", BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1), Ambient = C.Ambient or Color3.fromRGB(175, 175, 175),
+			LightColor = C.LightColor or Color3.new(1, 1, 1), LightDirection = C.LightDirection or Vector3.new(-1, -1, -1),
+			ImageColor3 = C.ImageColor or Color3.new(1, 1, 1), ImageTransparency = C.ImageTransparency
+		}, {MakeElement("Corner", 0, C.CornerRadius)})
+		self.Hit = SetProps(MakeElement("Button"), {
+			Name = "GestureSurface", Parent = self.Surface, Size = UDim2.fromScale(1, 1),
+			Active = true, Selectable = false, ZIndex = 3
+		})
+		self.Message = label(self.Surface, "Status", 13)
+		self.Message.TextXAlignment = Enum.TextXAlignment.Center
+		self.Message.Size = UDim2.new(1, -16, 1, 0)
+		self.Message.Position = UDim2.fromOffset(8, 0)
+		self.Caption = label(self.Surface, "Caption", 13, true)
+		self.Caption.Text, self.Caption.Visible = C.Label or "", C.Label ~= nil
+		self.Caption.Size, self.Caption.Position = UDim2.new(1, -20, 0, 19), UDim2.fromOffset(10, 6)
+		addButton(self, "Fullscreen", "", function() self:ToggleFullscreen() end)
+		self.ExpandIcon = SetProps(MakeElement("TFrame"), {
+			Parent = self.Buttons.Fullscreen, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(16, 16)
+		})
+		for _, X in ipairs({0, 1}) do
+			for _, Y in ipairs({0, 1}) do
+				for _, Size in ipairs({Vector2.new(6, 2), Vector2.new(2, 6)}) do
+					Create("Frame", {Parent = self.ExpandIcon, BorderSizePixel = 0, AnchorPoint = Vector2.new(X, Y),
+						Position = UDim2.fromScale(X, Y), Size = UDim2.fromOffset(Size.X, Size.Y)})
+				end
+			end
+		end
+		addButton(self, "Reset", "↺", function() self:Manual() self:ResetCamera() end)
+		addButton(self, "ZoomIn", "+", function() self:ZoomBy(1.2) end)
+		addButton(self, "ZoomOut", "−", function() self:ZoomBy(1 / 1.2) end)
+		addButton(self, "AutoRotate", "▷", function() self:SetAutoRotate(not C.AutoRotate) end)
+		self.Buttons.AutoRotate.Text = C.AutoRotate and "Ⅱ" or "▷"
+		self:ApplyTheme()
+		self:Status()
+	end
+
+	local function intersects(A, B)
+		local X, Y, S, T = A.AbsolutePosition, B.AbsolutePosition, A.AbsoluteSize, B.AbsoluteSize
+		return S.X > 0 and S.Y > 0 and T.X > 0 and T.Y > 0 and X.X < Y.X + T.X and X.Y < Y.Y + T.Y
+			and X.X + S.X > Y.X and X.Y + S.Y > Y.Y
+	end
+	function V:CanRun(AllowOffscreen)
+		local R = self.Record
+		if self.Dead or self.Paused or R.Hidden or R.Minimized or not R.Ready or not R.Frame.Visible
+			or not self.Camera or not Orion.Enabled or not OrionLib:IsRunning() then return false end
+		if Viewports.Modal and Viewports.Modal ~= self then return false end
+		for _, Parent in ipairs(self.Parents) do if not Parent.Visible then return false end end
+		return self.Full or AllowOffscreen == true or (intersects(self.Surface, self.Page) and intersects(self.Surface, Orion))
+	end
+	function V:CheckVisible()
+		if self.Dead then return end
+		local Run = self:CanRun()
+		if self.Running == Run then return end
+		self.Running = Run
+		if Run then
+			self:Preload()
+			if self.Track and self.TrackSpeed then
+				self.Track:AdjustSpeed(self.TrackSpeed)
+				self.TrackSpeed = nil
+			end
+			if self.Dirty then self:Measure(false) end
+			self:DrawCamera()
+			self:Wake()
+		else
+			self:CancelInput()
+			self:FinishFade()
+			sleep(self)
+			if self.Track and self.Track.IsPlaying and not self.TrackSpeed then
+				self.TrackSpeed = self.Track.Speed
+				self.Track:AdjustSpeed(0)
+			end
+		end
+	end
+	function V:WindowChanged()
+		if self.Dead then return end
+		if self.Record.Hidden then
+			self:CheckVisible()
+			self:ReleaseWorld()
+			return
+		end
+		if not self.WorldModel then
+			self:Allocate()
+			self:Replace(self:Sources(), true, true)
+		end
+		self:CheckVisible()
+	end
+	local function refreshViews()
+		for Self in pairs(Viewports.All) do Self:CheckVisible() end
+	end
+	local function stopTween(Self)
+		local Tween = Self.Transition
+		Self.Transition = nil
+		if Tween then Tween:Cancel() end
+		if Self.BackdropTween then Self.BackdropTween:Cancel() Self.BackdropTween = nil end
+	end
+	local function animateCard(Self, Props, Instant, Done)
+		stopTween(Self)
+		local C = Self.Settings
+		local Alpha = Self.Closing and 1 or 0.08
+		if Instant or not C.AnimationsEnabled or C.LowPerformance then
+			Self.Overlay.BackgroundTransparency = Alpha
+			SetProps(Self.Card, Props)
+			Done()
+			return
+		end
+		local Info = TweenInfo.new(0.25 / C.AnimationSpeed, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		local Tween = TweenService:Create(Self.Card, Info, Props)
+		Self.BackdropTween = TweenService:Create(Self.Overlay, Info, {BackgroundTransparency = Alpha})
+		Self.BackdropTween:Play()
+		Self.Transition = Tween
+		Tween.Completed:Once(function(State)
+			if Self.Transition == Tween and State == Enum.PlaybackState.Completed then
+				Self.Transition = nil
+				Self.BackdropTween = nil
+				Done()
+			end
+		end)
+		Tween:Play()
+	end
+	function V:IsFullscreen() return self.Full end
+	function V:EnterFullscreen()
+		local C = self.Settings
+		if self.Dead or self.Full or Viewports.Modal or not self:CanRun(true) or not C.Fullscreen
+			or (self.UsingTouch and not C.MobileFullscreen) then return false end
+		self.Record.Settle()
+		FocusWindow(self.Record)
+		EndTouch()
+		HideSwitcher()
+		ScrollMotion.StopUnder(Orion)
+		local Box = UIS:GetFocusedTextBox()
+		if Box and Box:IsDescendantOf(Orion) then Box:ReleaseFocus() end
+		self.BeforeFull = self:SaveCameraState()
+		local Pos = self.Card.AbsolutePosition - Orion.AbsolutePosition
+		if not self.Running then
+			Pos = Vector2.new(math.max(0, (Orion.AbsoluteSize.X - self.Width) / 2),
+				math.max(0, (Orion.AbsoluteSize.Y - self.Height) / 2))
+		end
+		self.Overlay = SetProps(MakeElement("Button"), {
+			Name = "FullscreenPreview", Parent = Orion, Active = true, Selectable = false,
+			ZIndex = 100000, BackgroundTransparency = 1, BackgroundColor3 = OrionLib.Themes[OrionLib.SelectedTheme].Main,
+			Size = UDim2.fromScale(1, 1)
+		})
+		self.Full, Viewports.Modal = true, self
+		self.Card.Parent = self.Overlay
+		self.Card.Position = UDim2.fromOffset(Pos.X, Pos.Y)
+		self:LayoutCard()
+		refreshViews()
+		animateCard(self, {Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -16)}, false, function()
+			self:LayoutCard()
+		end)
+		self:Emit("OnFullscreenEntered")
+		return true
+	end
+	function V:ExitFullscreen(Instant)
+		if not self.Full or (self.Closing and not Instant) then return end
+		self:CancelInput()
+		self.Closing = true
+		if not Instant and self.BeforeFull then self:RestoreCameraState(self.BeforeFull, false) end
+		local Pos = self.Container.AbsolutePosition - Orion.AbsolutePosition
+		animateCard(self, {Position = UDim2.fromOffset(Pos.X, Pos.Y), Size = UDim2.fromOffset(self.Width, self.Height)}, Instant, function()
+			self.Full, self.Closing, Viewports.Modal = false, false, nil
+			if not self.Dead then self.Card.Parent = self.Container end
+			self.Overlay:Destroy()
+			self.Overlay = nil
+			if not self.Dead then
+				self:Layout()
+				if self.BeforeFull then self:RestoreCameraState(self.BeforeFull) end
+				self:Wake()
+				self:Emit("OnFullscreenExited")
+			end
+			self.BeforeFull = nil
+			refreshViews()
+		end)
+	end
+	function V:ToggleFullscreen()
+		if self.Full then self:ExitFullscreen() else self:EnterFullscreen() end
+	end
+
+	function V:SetTitle(Text)
+		if self.Dead or type(Text) ~= "string" then return end
+		self.Settings.Title, self.TitleLabel.Text = Text, Text
+		self.Entry.Rename(Text ~= "" and Text or "3D Viewport")
+		self:LayoutCard()
+	end
+	function V:SetDescription(Text)
+		if self.Dead or type(Text) ~= "string" then return end
+		self.Settings.Description, self.DescriptionLabel.Text = Text, Text
+		self.Entry.Describe(Text)
+		self:LayoutCard()
+	end
+	function V:SetHeight(Value)
+		self.Settings.Height = dimension(Value, self.Settings.Height)
+		self:Layout()
+	end
+	function V:SetWidth(Value)
+		self.Settings.Width = dimension(Value, self.Settings.Width)
+		self:Layout()
+	end
+	function V:SetSize(Size)
+		if typeof(Size) ~= "UDim2" and typeof(Size) ~= "Vector2" then return end
+		local C = self.Settings
+		C.Width, C.Height = dimension(Size.X, C.Width), dimension(Size.Y, C.Height)
+		self:Layout()
+	end
+	function V:SetBackgroundColor(Color)
+		if typeof(Color) == "Color3" then self.Settings.BackgroundColor = Color self:ApplyTheme() end
+	end
+	function V:SetBackgroundTransparency(Value)
+		local C = self.Settings
+		C.BackgroundTransparency = number(Value, C.BackgroundTransparency, 0, 1)
+		self:ApplyTheme()
+	end
+	function V:SetAmbient(Color)
+		if not self.Dead and typeof(Color) == "Color3" then
+			self.Settings.Ambient, self.ViewportFrame.Ambient = Color, Color
+		end
+	end
+	function V:SetLightColor(Color)
+		if not self.Dead and typeof(Color) == "Color3" then
+			self.Settings.LightColor, self.ViewportFrame.LightColor = Color, Color
+		end
+	end
+	function V:SetLightDirection(Direction)
+		if not self.Dead and vec(Direction) and Direction.Magnitude > 1e-5 then
+			self.Settings.LightDirection, self.ViewportFrame.LightDirection = Direction, Direction
+		end
+	end
+	function V:SetControlsVisible(Value)
+		self.Settings.ShowControls = Value == true
+		self:LayoutCard()
+	end
+	function V:SetVisible(Value)
+		if self.Dead or self.Container.Visible == (Value == true) then return end
+		if self.Full then self:ExitFullscreen(true) end
+		self.Settings.Visible, self.Container.Visible = Value == true, Value == true
+		self.Entry.Rename(self.Settings.Title ~= "" and self.Settings.Title or "3D Viewport")
+		self:CheckVisible()
+		self:Emit("OnVisibilityChanged", self.Container.Visible)
+	end
+	function V:Show() self:SetVisible(true) end
+	function V:Hide() self:SetVisible(false) end
+	function V:Pause()
+		if self.Dead then return end
+		self.Paused = true
+		self:CheckVisible()
+		self:Status()
+		self:LayoutCard()
+	end
+	function V:Resume()
+		if self.Dead then return end
+		self.Paused = false
+		self:Status()
+		self:LayoutCard()
+		self:CheckVisible()
+	end
+	function V:SetAutoRotate(Value)
+		local C = self.Settings
+		local Enabled = Value == true and C.AnimationsEnabled
+		if self.Dead or Enabled == C.AutoRotate then return end
+		C.AutoRotate, self.Wait = Enabled, 0
+		self.Buttons.AutoRotate.Text = Enabled and "Ⅱ" or "▷"
+		self:ApplyTheme()
+		self:Emit("OnAutoRotateChanged", Enabled)
+		self:Wake()
+	end
+	for _, Key in ipairs({"RotationSensitivity", "ZoomSensitivity", "TouchSensitivity", "AutoRotateSpeed"}) do
+		V["Set" .. Key] = function(Self, Value)
+			local R = Ranges[Key]
+			Self.Settings[Key] = number(Value, Self.Settings[Key], R[2], R[3])
+			if Key == "AutoRotateSpeed" then Self:Wake() end
+		end
+	end
+	for _, Key in ipairs({"Interactive", "MobileSupport", "MouseSupport", "PinchToZoom", "TwoFingerPan"}) do
+		V["Set" .. Key] = function(Self, Value)
+			if Self.Dead then return end
+			Self:CancelInput()
+			Self.Settings[Key] = Value == true
+			Self.Interactive = Self.Settings.Interactive
+			Self:Status()
+			Self:LayoutCard()
+		end
+	end
+	function V:Destroy(FromParent)
+		if self.Dead then return end
+		self:CancelInput()
+		self.Dead, self.Running = true, false
+		sleep(self)
+		Viewports.All[self], self.Record.Views[self] = nil, nil
+		disconnect(self.Links)
+		stopTween(self)
+		for _, Tween in pairs(self.Feedback) do Tween:Cancel() end
+		if self.Entry then self.Entry.Remove() end
+		for _, Item in ipairs(self.PendingItems or {}) do
+			if not table.find(self.Items, Item) then self:DisposeItem(Item) end
+		end
+		self.PendingItems, self.Fade = nil, nil
+		self:ReleaseWorld()
+		if self.Full then
+			Viewports.Modal, self.Full = nil, false
+			self.Overlay:Destroy()
+			self.Overlay = nil
+			refreshViews()
+		end
+		table.clear(self.Items)
+		self.SavedTrack, self.BeforeFull, self.Settings.Camera = nil, nil, nil
+		table.clear(self.Feedback)
+		if not FromParent then self.Container:Destroy() end
+		self:Emit("OnDestroyed")
+		table.clear(self.Callbacks)
+	end
+	function Viewports.Cleanup()
+		for Self in pairs(Viewports.All) do Self:Destroy() end
+	end
+	AddConnection(Orion.Destroying, Viewports.Cleanup)
+	AddConnection(Orion:GetPropertyChangedSignal("Enabled"), refreshViews)
+	if TouchEnabled and UIS.LastInputTypeChanged then
+		AddConnection(UIS.LastInputTypeChanged, function(Kind)
+			if Kind ~= Touch and Kind ~= MouseMove and Kind ~= MouseButton and Kind ~= Wheel
+				and Kind ~= Mouse2 and Kind ~= Mouse3 then return end
+			local Mobile = Kind == Touch
+			for Self in pairs(Viewports.All) do
+				if Self.UsingTouch ~= Mobile then
+					Self:SetHint(Mobile)
+					if not Self.Settings.MobileFullscreen then Self:LayoutCard() end
+				end
+			end
+		end)
+	end
+	AddConnection(Orion:GetPropertyChangedSignal("AbsoluteSize"), function()
+		for Self in pairs(Viewports.All) do
+			Self:CancelInput()
+			if Self.Full then
+				if Self.Closing then Self:ExitFullscreen(true) else Self:LayoutCard() end
+			end
+		end
+	end)
+	AddConnection(UIS.WindowFocusReleased, function()
+		for Self in pairs(Viewports.All) do Self:CancelInput() end
+	end)
+
+	function Viewports.New(Record, Parent, Page, Location, Options)
+		if type(Options) ~= "table" then Options = {} end
+		local C = config(Options)
+		local Self = setmetatable({
+			Record = Record, Page = Page, Settings = C, Buttons = {}, Items = {}, Parents = {},
+			Links = {}, WorldLinks = {}, PartLinks = {}, Feedback = {}, Callbacks = {}, Warned = {},
+			Center = Vector3.zero, Dimensions = Vector3.zero, Radius = 1, HasParts = false, Points = {},
+			Interactive = C.Interactive, Loading = false, Full = false, Focused = C.AutoFocus,
+			Speed = Vector3.zero, Wait = 0, Elapsed = 0, Running = false
+		}, V)
+		for Key, Value in pairs(Options) do
+			if type(Key) == "string" and Key:sub(1, 2) == "On" and type(Value) == "function" then Self.Callbacks[Key] = Value end
+		end
+		Self.Goal = Self:Defaults()
+		Self:Constrain(Self.Goal)
+		Self.Current = copy(Self.Goal)
+		Self:Build(Parent)
+		Self:Allocate()
+		Record.Views = Record.Views or {}
+		Record.Views[Self], Viewports.All[Self] = true, true
+		local Keys = Options.Keywords
+		if type(Keys) == "table" then
+			local Words = {}
+			for _, Word in ipairs(Keys) do if type(Word) == "string" then table.insert(Words, Word) end end
+			Keys = Words
+		end
+		Self.Entry = Record.Search.Index("Viewport", Self.Container, C.Title ~= "" and C.Title or "3D Viewport",
+			Location, nil, {Keywords = Keys})
+		Self.Entry.Describe(C.Description)
+		local function check()
+			if Self.Dead then return end
+			if Self.Full then
+				for _, Node in ipairs(Self.Parents) do
+					if not Node.Visible then Self:ExitFullscreen(true) break end
+				end
+			end
+			Self:CheckVisible()
+		end
+		local function fit() Self:Layout() end
+		local Node = Self.Container
+		while Node and Node ~= Orion do
+			table.insert(Self.Parents, Node)
+			listen(Self.Links, Node:GetPropertyChangedSignal("Visible"), check)
+			if Node == Record.Frame then break end
+			Node = Node.Parent
+		end
+		listen(Self.Links, Self.Container.Destroying, function() Self:Destroy(true) end)
+		listen(Self.Links, Record.Frame.Destroying, function() Self:Destroy() end)
+		listen(Self.Links, Page:GetPropertyChangedSignal("CanvasPosition"), check)
+		listen(Self.Links, Self.Surface:GetPropertyChangedSignal("AbsolutePosition"), check)
+		listen(Self.Links, Self.Card:GetPropertyChangedSignal("AbsoluteSize"), function() Self:LayoutCard() end)
+		listen(Self.Links, Self.ViewportFrame:GetPropertyChangedSignal("AbsoluteSize"), function()
+			if not Self.Dead and Self.Running and C.AutoResize then Self:DrawCamera() end
+		end)
+		listen(Self.Links, Self.Container:GetPropertyChangedSignal("AbsoluteSize"), fit)
+		listen(Self.Links, Page:GetPropertyChangedSignal("AbsoluteSize"), fit)
+		listen(Self.Links, Self.Hit.InputBegan, function(Input) Self:Begin(Input) end)
+		listen(Self.Links, Self.Hit.InputChanged, function(Input) Self:Hover(Input) end)
+		listen(Self.Links, Self.Hit.MouseLeave, function() Self:Unhover() end)
+		listen(Self.Links, Self.Hit.MouseEnter, function()
+			if UIS:GetLastInputType() ~= Touch and Self.Running and C.MouseSupport and C.MouseZoom
+				and C.ScrollWheelZoom and Self.Interactive and not Self.Full then Viewports.Wheel[Page] = Self end
+		end)
+		Self:Layout()
+		local Sources = {}
+		if Options.Object ~= nil then table.insert(Sources, Options.Object) end
+		if type(Options.Objects) == "table" then
+			for _, Object in ipairs(Options.Objects) do table.insert(Sources, Object) end
+		end
+		Self:Replace(Sources)
+		Self:Status()
+		Self:LayoutCard()
+		if Record.Hidden then Self:WindowChanged() end
+		if Options.Animation then Self:PlayAnimation(Options.Animation) end
+		return Self
+	end
 end
 
 function OrionLib:MakeWindow(WindowConfig)
@@ -2894,6 +4627,10 @@ function OrionLib:MakeWindow(WindowConfig)
 
 		local function GetElements(ItemParent, SiaSection, Location)
 			local ElementFunction = {}
+			function ElementFunction:Viewport(Config)
+				return Viewports.New(Record, ItemParent, Container, Location, Config)
+			end
+			ElementFunction.AddViewport = ElementFunction.Viewport
 			function ElementFunction:AddLabel(Text)
 				local LabelFrame = AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 5), {
 					Size = UDim2.new(1, 0, 0, 30),
@@ -3502,6 +5239,7 @@ function OrionLib:MakeWindow(WindowConfig)
 
 				AddConnection(UserInputService.InputBegan, function(Input)
 					if not AcceptKeys(Record) or Search.Open or Search.Moving or UserInputService:GetFocusedTextBox() then return end
+					if Record.Viewing or Viewports.OverControl(Record, Input) then return end
 					if IsBound(Input) and not Bind.Binding then
 						SiaUsed(Sia, "press")
 						if BindConfig.Hold then
@@ -3963,6 +5701,7 @@ function OrionLib:MakeWindow(WindowConfig)
 end   
 
 function OrionLib:Destroy()
+	Viewports.Cleanup()
 	EndTouch()
 	Orion:Destroy()
 end
