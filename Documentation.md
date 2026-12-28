@@ -49,6 +49,12 @@ OrionLib:Init()
 
 Tap the slider near the right edge. The label should change from **Volume 50%** to a higher value. This example updates the label only.
 
+## Icons
+
+Orion loads the [Fluent icon list](https://raw.githubusercontent.com/dawid-scripts/Fluent/refs/heads/master/src/Icons.lua) before creating the interface. The HTTP-enabled loader waits up to three seconds for the list. Native Roblox clients and the standalone demo use a bundled copy of all 818 names. The same copy covers unavailable requests and missing entries.
+
+Use `Icon = "lucide-home"` or `Icon = "home"` on a tab, window, button or viewport. Use `IntroIcon = "lucide-star"` for the opening logo and `Image = "lucide-bell"` for a notification. Existing asset IDs still work. Roblox loads the individual images as needed.
+
 ## Mobile controls
 
 Windows start at 615 × 344 when space allows. Orion fits each window inside the safe area and narrows its sidebar on smaller screens. On rotation, untouched windows recenter with a small offset between them. Windows you moved or resized keep their preferred bounds wherever they fit.
