@@ -653,6 +653,594 @@ function OrionLib:Init()
 	end	
 end	
 
+-- Per-window search. Keep only labels and author-supplied keywords in the
+-- index. Never inspect a textbox's contents or run a control's callback.
+local SearchAliases = {
+	Tab = "page", Section = "group category", Button = "action click",
+	Toggle = "switch checkbox", Slider = "range", Dropdown = "drop down list select",
+	Textbox = "input text box", Keybind = "hotkey shortcut keyboard bind key bind",
+	Colorpicker = "colour color picker palette colourpicker", Label = "text",
+	Paragraph = "description text", Field = "info details", Profile = "tab account player"
+}
+
+local function PlainText(Text)
+	local Plain = tostring(Text or ""):gsub("<.->", ""):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&")
+	return Plain:gsub("%s+", " "):match("^%s*(.-)%s*$")
+end
+
+local function SearchText(Text)
+	local Clean = Text:lower():gsub("→", " "):gsub("[%p%s]+", " "):match("^%s*(.-)%s*$")
+	return Clean
+end
+
+-- One insertion, deletion, substitution or transposition. No edit-distance
+-- matrix or pattern interpretation for user input.
+local function NearWord(A, B)
+	local M, N = #A, #B
+	if M < 3 or N < 3 or math.abs(M - N) > 1 then return false end
+	if M > N then A, B, M, N = B, A, N, M end
+	local I = 1
+	while I <= M and A:byte(I) == B:byte(I) do I = I + 1 end
+	if M < N then return A:sub(I) == B:sub(I + 1) end
+	return A:sub(I + 1) == B:sub(I + 1) or
+		(A:byte(I) == B:byte(I + 1) and A:byte(I + 1) == B:byte(I) and A:sub(I + 2) == B:sub(I + 2))
+end
+
+local function SearchScore(Entry, Query, Tokens)
+	if Entry.Key == Query then return 0 end
+	if Entry.Location == Query then return 1 end
+	local At = Entry.Key:find(Query, 1, true)
+	if At then return At == 1 and 2 or 3 end
+	if Entry.Kind:lower() == Query then return 4 end
+	if NearWord(Entry.Key, Query) then return 6 end
+	local Score = 5
+	for _, Token in ipairs(Tokens) do
+		if Entry.Terms:find(Token, 1, true) then
+			if not Entry.Key:find(Token, 1, true) then Score = Score + 2 end
+		else
+			if #Token < 3 then return end
+			local Near = false
+			for _, Word in ipairs(Entry.Words) do
+				if NearWord(Token, Word) then Near = true break end
+			end
+			if not Near then return end
+			Score = Score + 10
+		end
+	end
+	return Score
+end
+
+local function NewSearchIndex(Changed)
+	local Count, Targets = 0, {}
+	local function Index(Kind, Target, Name, Parent, Page, Config)
+		if Targets[Target] then return Targets[Target] end
+		Count = Count + 1
+		local Entry = {
+			Kind = Kind, Target = Target, Parent = Parent, Page = Page or Parent.Page,
+			Order = Count
+		}
+		local Extra = Config and Config.Keywords
+		if type(Extra) == "table" then Extra = table.concat(Extra, " ") end
+		local Aliases = Kind .. " " .. SearchAliases[Kind] .. " " .. tostring(Extra or "")
+		local Details = ""
+		local function Update()
+			Entry.Name = PlainText(type(Name) == "string" and Name or Name.Text)
+			Entry.Path = Parent and (Parent.Path .. " → " .. Entry.Name) or Entry.Name
+			Entry.Key = SearchText(Entry.Name)
+			Entry.Location = SearchText(Entry.Path)
+			Entry.Terms = Entry.Location .. " " .. SearchText(Aliases .. " " .. Details)
+			Entry.Words = {}
+			for Word in Entry.Terms:gmatch("%S+") do table.insert(Entry.Words, Word) end
+			Entry.MeasuredWidth = nil
+			Changed()
+		end
+		Targets[Target] = Entry
+		function Entry.Describe(Text)
+			Details = PlainText(Text)
+			Update()
+		end
+		if type(Name) ~= "string" then
+			Name:GetPropertyChangedSignal("Text"):Connect(Update)
+		end
+		Target.Destroying:Connect(function()
+			Targets[Target] = nil
+			Entry.Removed = true
+			Changed()
+		end)
+		Update()
+		return Entry
+	end
+
+	local function Find(Text)
+		local Query, Tokens, Matches = SearchText(Text), {}, {}
+		for Token in Query:gmatch("%S+") do table.insert(Tokens, Token) end
+		local All = Text:find("%S") == nil
+		for _, Entry in pairs(Targets) do
+			if not Entry.Removed and Entry.Name ~= "" then
+				local Score
+				if All then
+					Score = Entry.Parent and 1 or 0
+				elseif Query ~= "" then
+					Score = SearchScore(Entry, Query, Tokens)
+				elseif Entry.Path:find(Text, 1, true) then
+					Score = 1
+				end
+				if Score then
+					Entry.Score = Score
+					table.insert(Matches, Entry)
+				end
+			end
+		end
+		table.sort(Matches, function(A, B)
+			if A.Score ~= B.Score then return A.Score < B.Score end
+			if (A.Score == 2 or A.Score == 3) and #A.Key ~= #B.Key then return #A.Key < #B.Key end
+			return A.Order < B.Order
+		end)
+		return Matches
+	end
+	return Index, Find
+end
+
+-- Small line icons stay sharp at the native UI size and work without asset requests.
+local function SearchIcon(Parent, Kind, Color)
+	local Box = SetProps(MakeElement("TFrame"), {
+		Name = Kind .. "Icon", Parent = Parent, Size = UDim2.fromOffset(20, 20),
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5)
+	})
+	local function Part(X, Y, W, H, Outline, R, Rotation)
+		local Shape = Create("Frame", {
+			Parent = Box, BorderSizePixel = 0, BackgroundColor3 = Color,
+			Position = UDim2.fromOffset(X, Y), Size = UDim2.fromOffset(W, H),
+			Rotation = Rotation or 0, BackgroundTransparency = Outline and 1 or 0
+		})
+		if R then MakeElement("Corner", 0, R).Parent = Shape end
+		if Outline then MakeElement("Stroke", Color, 1.6).Parent = Shape end
+	end
+	if Kind == "Search" then
+		Part(2, 2, 12, 12, true, 8)
+		Part(12, 14, 8, 2, false, 1, 45)
+	elseif Kind == "Tab" then
+		Part(2, 3, 16, 14, true, 2) Part(2, 7, 16, 2)
+	elseif Kind == "Section" then
+		for Y = 4, 16, 6 do Part(2, Y, 3, 2) Part(7, Y, 11, 2) end
+	elseif Kind == "Toggle" then
+		Part(1, 5, 18, 10, true, 6) Part(11, 7, 6, 6, false, 4)
+	elseif Kind == "Slider" then
+		Part(1, 5, 18, 2) Part(1, 13, 18, 2)
+		Part(4, 3, 3, 6, false, 1) Part(13, 11, 3, 6, false, 1)
+	elseif Kind == "Button" then
+		Part(2, 3, 16, 12, true, 3) Part(8, 12, 9, 2, false, 1, 45)
+		Part(8, 9, 6, 2) Part(8, 9, 2, 6)
+	elseif Kind == "Dropdown" then
+		Part(1, 4, 18, 12, true, 2)
+		Part(5, 9, 6, 2, false, 1, 45) Part(9, 9, 6, 2, false, 1, -45)
+	elseif Kind == "Keybind" then
+		Part(1, 4, 18, 12, true, 2) Part(6, 12, 8, 2)
+		for X = 3, 15, 4 do Part(X, 7, 2, 2) end
+	elseif Kind == "Colorpicker" then
+		Part(6, 2, 8, 8, true, 4) Part(2, 9, 8, 8, true, 4) Part(10, 9, 8, 8, true, 4)
+	elseif Kind == "Textbox" then
+		Part(2, 4, 16, 12, true, 2) Part(6, 6, 2, 8)
+	elseif Kind == "Label" then
+		Part(3, 3, 14, 2) Part(9, 4, 2, 13)
+	elseif Kind == "Paragraph" then
+		for Y = 3, 15, 4 do Part(2, Y, Y == 15 and 10 or 16, 2) end
+	else
+		Part(2, 2, 16, 16, true, 8) Part(9, 5, 2, 2) Part(9, 9, 2, 6)
+	end
+	return Box
+end
+
+-- Navigation uses the actual scrolling frame and a temporary outline. No click
+-- events are synthesized, and the target's controls and styles stay untouched.
+local function SearchNavigator(Search, Window, Tabs)
+	local Version, Scroll, Marker = 0
+	local function Stop()
+		Version = Version + 1
+		if Scroll then
+			Scroll:Cancel()
+			Scroll = nil
+		end
+		if Marker then
+			Marker:Destroy()
+			Marker = nil
+		end
+	end
+	Search.Stop = Stop
+	local function ScrollTo(Frame, Target, Center)
+		local Height = Frame.AbsoluteSize.Y
+		local Offset = Target.AbsolutePosition.Y - Frame.AbsolutePosition.Y
+		local Size = Target.AbsoluteSize.Y
+		if not Center and Offset >= 0 and Offset + Size <= Height then return end
+		local Top = Offset + Frame.CanvasPosition.Y - math.max(10, (Height - Size) / 2)
+		local Limit = math.max(0, Frame.CanvasSize.Y.Offset - Height)
+		local Goal = Vector2.new(0, math.clamp(Top, 0, Limit))
+		if math.abs(Goal.Y - Frame.CanvasPosition.Y) < 1 then return end
+		pcall(function() Frame:ResetScrollVelocity() end)
+		local Move = TweenService:Create(Frame, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {CanvasPosition = Goal})
+		if Center then Scroll = Move end
+		Move:Play()
+	end
+	function Search.Expand(Entry)
+		if Entry.Parent then Search.Expand(Entry.Parent) end
+		if Entry.Expand then Entry.Expand() end
+	end
+	function Search.Reveal(Entry)
+		Stop()
+		local Ticket = Version
+		local Page = Entry.Page
+		if Page.Tab then ScrollTo(Tabs, Page.Tab, false) end
+		if not Entry.Parent then return end
+		-- Let nested list layouts settle before reading the absolute offset.
+		RunService.Heartbeat:Once(function()
+			if Ticket ~= Version or Entry.Removed or not Window.Visible or not Page.Frame.Visible then return end
+			local Target = Entry.Target
+			if not Target:IsDescendantOf(Page.Frame) then return end
+			ScrollTo(Page.Frame, Target, true)
+			Marker = Create("Frame", {
+				Name = "SearchHighlight", Parent = Target, BackgroundTransparency = 1,
+				BorderSizePixel = 0, Active = false, ZIndex = 5,
+				Size = Entry.Kind == "Section" and UDim2.new(1, -2, 0, 21) or UDim2.fromScale(1, 1)
+			}, {MakeElement("Corner", 0, 5)})
+			local Outline = MakeElement("Stroke", OrionLib.Themes[OrionLib.SelectedTheme].Text, 2)
+			Outline.Parent = Marker
+			local Fade = TweenService:Create(Outline, TweenInfo.new(0.65, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, false, 0.5), {Transparency = 1})
+			Fade.Completed:Once(function()
+				if Ticket == Version and Marker then
+					Marker:Destroy()
+					Marker = nil
+				end
+			end)
+			Fade:Play()
+		end)
+	end
+end
+
+local function SearchResults(Search, Panel, Input, Choose)
+	local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
+	local TextService = game:GetService("TextService")
+	local List = SetProps(MakeElement("ScrollFrame", Theme.Divider, 4), {
+		Name = "Matches", Parent = Panel, Position = UDim2.fromOffset(5, 5),
+		Size = UDim2.new(1, -10, 1, -10), Active = true, ClipsDescendants = true,
+		ScrollingDirection = Enum.ScrollingDirection.Y, ElasticBehavior = Enum.ElasticBehavior.Never
+	})
+	local Empty = SetProps(MakeElement("Label", "No results found", 14), {
+		Name = "Empty", Parent = Panel, Size = UDim2.fromScale(1, 1), Visible = false,
+		TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = Theme.TextDark
+	})
+	local Matches, Pool, Selected, Updating = {}, {}, 1, false
+	local function Slot(Index)
+		local Row = SetProps(MakeElement("Button"), {
+			Name = "SearchResult", Parent = List, Selectable = false,
+			BackgroundColor3 = Theme.Stroke, Size = UDim2.new(1, -6, 0, 52)
+		})
+		MakeElement("Corner", 0, 5).Parent = Row
+		local Item = {Row = Row, Icons = {}}
+		Item.Symbol = SetProps(MakeElement("TFrame"), {
+			Parent = Row, Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(11, 15)
+		})
+		Item.Title = SetProps(MakeElement("Label", "", 14), {
+			Name = "Title", Parent = Row, Font = Enum.Font.GothamBold, TextColor3 = Theme.Text,
+			TextTruncate = Enum.TextTruncate.AtEnd, RichText = false,
+			Position = UDim2.fromOffset(42, 6), Size = UDim2.new(1, -52, 0, 19)
+		})
+		Item.Path = SetProps(MakeElement("Label", "", 12), {
+			Name = "Path", Parent = Row, TextWrapped = true, RichText = false, TextColor3 = Theme.TextDark,
+			Position = UDim2.fromOffset(42, 26), TextYAlignment = Enum.TextYAlignment.Top
+		})
+		AddConnection(ClickSignal(Row), function()
+			if Search.Open and Row.Visible then Choose(Item.Entry) end
+		end)
+		AddConnection(Row.MouseEnter, function()
+			if Row.Visible then Row.BackgroundTransparency = 0.38 end
+		end)
+		AddConnection(Row.MouseLeave, function()
+			Row.BackgroundTransparency = Item.Index == Selected and 0.55 or 1
+		end)
+		Pool[Index] = Item
+		return Item
+	end
+
+	-- Recycle only the rows inside the viewport, even for very large libraries.
+	local function Draw()
+		if not Search.Open or Updating then return end
+		local Top = List.CanvasPosition.Y
+		local Low, High = 1, #Matches
+		while Low <= High do
+			local Mid = math.floor((Low + High) / 2)
+			local Entry = Matches[Mid]
+			if Entry.Y + Entry.Height <= Top then Low = Mid + 1 else High = Mid - 1 end
+		end
+		local Used = 0
+		local Bottom = Top + List.AbsoluteSize.Y
+		for I = Low, #Matches do
+			local Entry = Matches[I]
+			if Entry.Y > Bottom then break end
+			Used = Used + 1
+			local Item = Pool[Used] or Slot(Used)
+			local Row, Kind = Item.Row, Entry.Kind
+			Item.Entry, Item.Index = Entry, I
+			if Item.Icon then Item.Icon.Visible = false end
+			Item.Icon = Item.Icons[Kind] or SearchIcon(Item.Symbol, Kind, Theme.Text)
+			Item.Icons[Kind] = Item.Icon
+			Item.Icon.Visible = true
+			Item.Title.Text = Entry.Name
+			Item.Path.Text = Entry.Subtitle
+			Item.Path.Size = UDim2.new(1, -52, 0, Entry.Height - 31)
+			Row.Position = UDim2.fromOffset(0, Entry.Y)
+			Row.Size = UDim2.new(1, -6, 0, Entry.Height)
+			Row.BackgroundTransparency = I == Selected and 0.55 or 1
+			Row.Visible = true
+		end
+		for I = Used + 1, #Pool do Pool[I].Row.Visible = false end
+	end
+
+	local function Layout()
+		if not Search.Open then return end
+		local Width = math.max(30, math.floor(List.AbsoluteSize.X) - 61)
+		local Y = 0
+		for _, Entry in ipairs(Matches) do
+			if Entry.MeasuredWidth ~= Width then
+				Entry.Subtitle = Entry.Parent and Entry.Path or (Entry.Kind == "Tab" and "Tab" or "Account")
+				local Bounds = TextService:GetTextSize(Entry.Subtitle, 12, Enum.Font.Gotham, Vector2.new(Width, 100000))
+				Entry.Height = math.max(50, math.ceil(Bounds.Y) + 36)
+				Entry.MeasuredWidth = Width
+			end
+			Entry.Y = Y
+			Y = Y + Entry.Height + 2
+		end
+		List.CanvasSize = UDim2.fromOffset(0, Y)
+		Empty.Visible = #Matches == 0
+		Draw()
+	end
+	local Find, Queued
+	local function Refresh(Reset)
+		if not Search.Open then return end
+		Updating = true
+		local Old = not Reset and Matches[Selected]
+		Matches = Find(Input.Text)
+		Selected = Old and table.find(Matches, Old) or 1
+		if Reset then
+			pcall(function() List:ResetScrollVelocity() end)
+			List.CanvasPosition = Vector2.new(0, 0)
+		end
+		Updating = false
+		Layout()
+	end
+	Search.Index, Find = NewSearchIndex(function()
+		if not Search.Open or Queued then return end
+		Queued = true
+		task.defer(function()
+			Queued = false
+			Refresh(false)
+		end)
+	end)
+	function Search.Move(Delta)
+		if #Matches == 0 then return end
+		Selected = math.clamp(Selected + Delta, 1, #Matches)
+		local Entry = Matches[Selected]
+		local Y = List.CanvasPosition.Y
+		if Entry.Y < Y then
+			Y = Entry.Y
+		elseif Entry.Y + Entry.Height > Y + List.AbsoluteSize.Y then
+			Y = math.min(Entry.Y, Entry.Y + Entry.Height - List.AbsoluteSize.Y)
+		end
+		List.CanvasPosition = Vector2.new(0, Y)
+		Draw()
+	end
+	function Search.Confirm()
+		if Search.Open and Matches[Selected] then Choose(Matches[Selected]) end
+	end
+	Search.Refresh = Refresh
+	AddConnection(List:GetPropertyChangedSignal("CanvasPosition"), Draw)
+	AddConnection(List:GetPropertyChangedSignal("AbsoluteSize"), Layout)
+	AddConnection(Input:GetPropertyChangedSignal("Text"), function() Refresh(true) end)
+end
+
+local function MakeSearch(Window, WindowName, Drag, Tabs)
+	local Search = {Open = false, Moving = false}
+	local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
+	local PageTitle = SetProps(MakeElement("Label", "", 14), {
+		Name = "PageTitle", Parent = Window.TopBar, TextColor3 = Theme.TextDark,
+		Font = Enum.Font.GothamSemibold, TextTruncate = Enum.TextTruncate.AtEnd, RichText = false
+	})
+	local Root = SetProps(MakeElement("TFrame"), {
+		Name = "UniversalSearch", Parent = Window, Size = UDim2.fromScale(1, 1), ZIndex = 10
+	})
+	local Dismiss = SetProps(MakeElement("Button"), {
+		Name = "Dismiss", Parent = Root, Size = UDim2.fromScale(1, 1),
+		Visible = false, Active = true, Selectable = false
+	})
+	local ClosedSize, FullSize = UDim2.fromOffset(44, 44), UDim2.new(1, -20, 0, 44)
+	local ClosedAt, FullAt = UDim2.new(1, -100, 0, 3), UDim2.new(1, -10, 0, 3)
+	local Bar = SetProps(MakeElement("RoundFrame", Theme.Second, 0, 7), {
+		Parent = Root, Name = "SearchBar", BackgroundTransparency = 1, ZIndex = 3,
+		AnchorPoint = Vector2.new(1, 0), Position = ClosedAt, Size = ClosedSize, ClipsDescendants = true
+	})
+	local Border = SetProps(MakeElement("Stroke", Theme.Stroke), {Parent = Bar, Transparency = 1})
+	local Toggle = SetProps(MakeElement("Button"), {
+		Name = "SearchButton", Parent = Bar, Size = ClosedSize, Active = true, ZIndex = 3
+	})
+	SearchIcon(Toggle, "Search", Theme.Text)
+	local Mask = SetProps(MakeElement("TFrame"), {
+		Parent = Bar, Position = UDim2.fromOffset(44, 0), Size = UDim2.new(1, -44, 1, 0),
+		ClipsDescendants = true, Visible = false
+	})
+	local Input = Create("TextBox", {
+		Name = "Query", Parent = Mask, BackgroundTransparency = 1, Text = "",
+		TextColor3 = Theme.Text, PlaceholderColor3 = Theme.TextDark, PlaceholderText = "Search anything...",
+		Font = Enum.Font.GothamSemibold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, -44, 1, 0), ClipsDescendants = true, ClearTextOnFocus = false, MultiLine = false
+	})
+	local Clear = SetProps(MakeElement("Button"), {
+		Name = "Clear", Parent = Mask, Text = "×", TextSize = 24, TextColor3 = Theme.Text,
+		Font = Enum.Font.Gotham, Active = true, AnchorPoint = Vector2.new(1, 0),
+		Size = ClosedSize, Position = UDim2.fromScale(1, 0)
+	})
+	local Panel = Create("CanvasGroup", {
+		Name = "SearchResults", Parent = Root, Visible = false, ZIndex = 2, Active = true,
+		Position = UDim2.fromOffset(10, 44), Size = UDim2.new(1, -20, 1, -60),
+		BackgroundColor3 = Theme.Second, BorderSizePixel = 0, GroupTransparency = 1
+	}, {MakeElement("Corner", 0, 7), MakeElement("Stroke", Theme.Stroke)})
+	local Minimized, Dead, Serial = false, false, 0
+	local Tweens = {}
+	local Icon = Window.TopBar:FindFirstChildOfClass("ImageLabel")
+	local Left = WindowName.Position.X.Offset
+	local TextService = game:GetService("TextService")
+	local function LayoutHeader()
+		local Right = Minimized and 100 or 150
+		local Space = Window.AbsoluteSize.X - Right - Left
+		Input.TextSize = Window.AbsoluteSize.X < 258 and 12 or 14
+		local Width = TextService:GetTextSize(PlainText(WindowName.Text), 20, WindowName.Font, Vector2.new(5000, 50)).X
+		local Stack = not Minimized and Space < Width + 108
+		Drag.Size = UDim2.new(1, Minimized and -98 or -146, 0, 50)
+		WindowName.TextTruncate = Enum.TextTruncate.AtEnd
+		WindowName.Position = UDim2.fromOffset(Left, Stack and 2 or 0)
+		WindowName.Size = UDim2.new(1, -Left - Right, 0, Stack and 25 or 50)
+		PageTitle.Visible = not Minimized
+		PageTitle.TextSize = Stack and 12 or 14
+		local X = Stack and Left or Left + Width + 15
+		PageTitle.Position = UDim2.fromOffset(X, Stack and 26 or 1)
+		PageTitle.Size = UDim2.new(1, -X - Right, 0, Stack and 19 or 50)
+	end
+	local function FitPanel()
+		if not Search.Open then return end
+		local H = Window.AbsoluteSize.Y - 60
+		if TouchEnabled and UserInputService.OnScreenKeyboardVisible then
+			H = math.min(H, Orion.AbsoluteSize.Y - UserInputService.OnScreenKeyboardSize.Y - Window.AbsolutePosition.Y - 58)
+		end
+		Panel.Size = UDim2.new(1, -20, 0, math.max(22, H))
+	end
+	function Search.Title(Page)
+		PageTitle.Text = Page and (Page.Tab and PlainText(Page.Tab.Title.Text) or "Profile") or ""
+	end
+	SearchNavigator(Search, Window, Tabs)
+
+	local function Change(Open, Destination, Immediate)
+		if Dead or (Open and (Minimized or not Window.Visible)) then return end
+		Serial = Serial + 1
+		local Ticket = Serial
+		Search.Open, Search.Moving = Open, true
+		for _, Old in ipairs(Tweens) do Old:Cancel() end
+		table.clear(Tweens)
+		if Open then
+			Search.Stop()
+			EndTouch()
+			Mask.Visible, Dismiss.Visible, Panel.Visible = true, true, true
+			Input.Text = ""
+			FitPanel()
+			Search.Refresh(true)
+		elseif Input:IsFocused() then
+			Input:ReleaseFocus()
+		end
+
+		local function Complete()
+			if Dead or Ticket ~= Serial then return end
+			Search.Moving = false
+			if Open then
+				Input:CaptureFocus()
+				if Search.PlaceMobile then Search.PlaceMobile() end
+			else
+				Mask.Visible, Dismiss.Visible, Panel.Visible = false, false, false
+				Input.Text = ""
+				if Search.PlaceMobile then Search.PlaceMobile() end
+				if Destination and not Destination.Removed then Search.Navigate(Destination) end
+			end
+		end
+		local Info = TweenInfo.new(Open and 0.22 or 0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		local function Animate(Object, Props, Last)
+			if Immediate then
+				SetProps(Object, Props)
+				if Last then Complete() end
+				return
+			end
+			local Motion = TweenService:Create(Object, Info, Props)
+			table.insert(Tweens, Motion)
+			if Last then
+				Motion.Completed:Once(function(State)
+					if State == Enum.PlaybackState.Completed then Complete() end
+				end)
+			end
+			Motion:Play()
+		end
+		Animate(Border, {Transparency = Open and 0 or 1})
+		Animate(Panel, {Position = UDim2.fromOffset(10, Open and 51 or 44), GroupTransparency = Open and 0 or 1})
+		Animate(WindowName, {TextTransparency = Open and 1 or 0})
+		Animate(PageTitle, {TextTransparency = Open and 1 or 0})
+		if Icon then Animate(Icon, {ImageTransparency = Open and 1 or 0}) end
+		Animate(Bar, {Position = Open and FullAt or ClosedAt, Size = Open and FullSize or ClosedSize,
+			BackgroundTransparency = Open and 0 or 1}, true)
+	end
+	SearchResults(Search, Panel, Input, function(Entry)
+		if Search.Open and Entry and not Entry.Removed then
+			-- Open parents under the results overlay so the destination is laid
+			-- out before its page appears, including when the page is current.
+			Search.Expand(Entry)
+			Change(false, Entry)
+		end
+	end)
+	function Search.Minimize(Value)
+		Minimized = Value
+		Root.Visible = not Value
+		if Value then
+			Search.Stop()
+			if Search.Open or Search.Moving then Change(false, nil, true) end
+		end
+		LayoutHeader()
+	end
+	AddConnection(ClickSignal(Toggle), function() Change(not Search.Open) end)
+	AddConnection(ClickSignal(Dismiss), function()
+		if Search.Open then Change(false) end
+	end)
+	AddConnection(ClickSignal(Clear), function()
+		if not Search.Open then return end
+		if Input.Text == "" then Change(false) return end
+		Input.Text = ""
+		Input:CaptureFocus()
+	end)
+	AddConnection(Input.FocusLost, function(Enter)
+		if Enter then Search.Confirm() end
+	end)
+	AddConnection(Input.ReturnPressedFromOnScreenKeyboard, Search.Confirm)
+	AddConnection(UserInputService.InputBegan, function(Key, Processed)
+		if Dead or Minimized or not Window.Visible or Key.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		local Code = Key.KeyCode
+		if Search.Open then
+			if Code == Enum.KeyCode.Escape then Change(false)
+			elseif Code == Enum.KeyCode.Up then Search.Move(-1)
+			elseif Code == Enum.KeyCode.Down then Search.Move(1)
+			elseif Code == Enum.KeyCode.Return or Code == Enum.KeyCode.KeypadEnter then Search.Confirm() end
+		elseif not Processed and Code == Enum.KeyCode.K and not UserInputService:GetFocusedTextBox()
+			and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+			Change(true)
+		end
+	end)
+	AddConnection(Window:GetPropertyChangedSignal("AbsoluteSize"), function()
+		LayoutHeader()
+		FitPanel()
+	end)
+	AddConnection(WindowName:GetPropertyChangedSignal("Text"), LayoutHeader)
+	if TouchEnabled then
+		AddConnection(Window:GetPropertyChangedSignal("AbsolutePosition"), FitPanel)
+		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardVisible"), FitPanel)
+		AddConnection(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardSize"), FitPanel)
+	end
+	AddConnection(Window:GetPropertyChangedSignal("Visible"), function()
+		if not Window.Visible then
+			Search.Stop()
+			if Search.Open or Search.Moving then Change(false, nil, true) end
+		end
+	end)
+	AddConnection(Window.Destroying, function()
+		Dead = true
+		Search.Open = false
+		Search.Stop()
+		for _, Motion in ipairs(Tweens) do Motion:Cancel() end
+	end)
+	LayoutHeader()
+	return Search
+end
+
 -- This is a read-only page. Its fields are independent of controls, flags and analytics.
 local function MakeProfile(Parent)
 	local Players = game:GetService("Players")
@@ -838,12 +1426,12 @@ local function MakeProfile(Parent)
 			end
 		end)
 	end
-	return Panel, SetLive
+	return Panel, SetLive, Sections
 end
 
 -- Only the contents of this viewport move. All tabs retain their own controls,
 -- layout and scrolling frame, including while the profile is on screen.
-local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
+local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Search)
 	local Viewport = SetProps(MakeElement("TFrame"), {
 		Name = "ContentViewport", Parent = Window, ClipsDescendants = true,
 		Size = UDim2.new(1, -SidebarWidth, 1, -50),
@@ -857,8 +1445,19 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
 		Name = "InputShield", Parent = Viewport, Size = UDim2.fromScale(1, 1),
 		Visible = false, Active = true, Selectable = false, ZIndex = 2
 	})
-	local ProfileFrame, SetLive = MakeProfile(Layer)
+	local ProfileFrame, SetLive, Groups = MakeProfile(Layer)
 	local Profile = {Frame = ProfileFrame}
+	local ProfileEntry = Search.Index("Profile", ProfileFrame, "Profile", nil, Profile)
+	for _, Group in ipairs(Groups) do
+		local Location = ProfileEntry
+		if Group.Heading.Text ~= "Profile" then
+			Location = Search.Index("Section", Group.Heading, Group.Heading.Text, ProfileEntry)
+		end
+		for _, Row in ipairs(Group.Rows) do
+			Search.Index("Field", Row.Caption, Row.Caption, Location)
+		end
+	end
+	local Pending
 	-- LastTab is the return destination. Only Showing owns a sidebar highlight.
 	local Showing, Desired, LastTab
 	local Busy, Disposed = false, false
@@ -897,7 +1496,15 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
 	-- Repeated presses change only the desired destination. Never start a second
 	-- tween on the same layer or queue up a series of obsolete transitions.
 	local function Transition()
-		if Disposed or Busy or Desired == Showing then return end
+		if Disposed or Busy then return end
+		if Desired == Showing then
+			if Pending and Pending.Page == Showing and not Pending.Removed then
+				Search.Reveal(Pending)
+			end
+			Pending = nil
+			return
+		end
+		Search.Stop()
 		Busy = true
 		Shield.Visible = true
 		EndTouch()
@@ -922,6 +1529,7 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
 				Highlight(Previous, false)
 			end
 			Showing = Desired
+			Search.Title(Showing)
 			if Showing then
 				Showing.Frame.Visible = true
 				Highlight(Showing, true)
@@ -943,6 +1551,7 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
 	end)
 	AddConnection(ClickSignal(Button), function()
 		if Disposed or not Window.Visible or not Sidebar.Visible then return end
+		Pending = nil
 		if Desired == Profile then
 			Desired = LastTab
 		else
@@ -959,24 +1568,37 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
 		Enter:Cancel()
 	end)
 
-	local function RegisterTab(Frame, Tab, SiaTab)
-		local Page = {Frame = Frame, Tab = Tab}
+	function Search.Navigate(Entry)
+		if Disposed or not Window.Visible or not Sidebar.Visible then return end
+		Pending, Desired = Entry, Entry.Page
+		if Desired ~= Profile then
+			LastTab = Desired
+			siaCurrentTab = Desired.Id
+		end
+		Transition()
+	end
+
+	local function RegisterTab(Frame, Tab, SiaTab, Config)
+		local Page = {Frame = Frame, Tab = Tab, Id = SiaTab}
 		if not LastTab then
 			LastTab = Page
 			if not Desired then Desired = Page end
 			if not Showing and not Busy then
 				Showing = Page
+				Search.Title(Page)
 				Frame.Visible = true
 				Highlight(Page, true, true)
 			end
 		end
 		AddConnection(ClickSignal(Tab), function()
 			if Disposed or Desired == Page or not Window.Visible or not Sidebar.Visible then return end
+			Pending = nil
 			LastTab, Desired = Page, Page
 			Transition()
 			siaCurrentTab = SiaTab
 			SiaCall("tab", SiaTab)
 		end)
+		return Search.Index("Tab", Tab, Tab.Title, nil, Page, Config)
 	end
 	return Viewport, Layer, RegisterTab
 end
@@ -1175,15 +1797,12 @@ function OrionLib:MakeWindow(WindowConfig)
 	end	
 
 	local SidebarWidth = 150
-	local Viewport, Layer, RegisterTab = MakePages(MainWindow, WindowStuff, ProfileButton, ProfileRing, SidebarWidth)
+	local Search = MakeSearch(MainWindow, WindowName, DragPoint, TabHolder)
+	local Viewport, Layer, RegisterTab = MakePages(MainWindow, WindowStuff, ProfileButton, ProfileRing, SidebarWidth, Search)
 	local FitMobile, PlaceMobile
 	if TouchEnabled then
 		-- Use the original dimensions when they fit. Keep the text at its native size.
-		local Width, Height, X, Y, SizeTween
-		WindowName.Size = UDim2.new(1, WindowConfig.ShowIcon and -150 or -125, 2, 0)
-		WindowName.TextTruncate = Enum.TextTruncate.AtEnd
-		DragPoint.Size = UDim2.new(1, -98, 0, 50)
-
+		local Width, Height, X, Y, SizeTween, SearchTop
 		-- Enlarge the transparent hit areas without moving the two original icons.
 		for _, Button in ipairs({MinimizeBtn, CloseBtn}) do
 			local Left = Button == MinimizeBtn
@@ -1197,14 +1816,28 @@ function OrionLib:MakeWindow(WindowConfig)
 			local Left = math.clamp(X or (Area.X - Width) / 2, 8, math.max(8, Area.X - Width - 8))
 			local Top = math.clamp(Y or (Area.Y - Height) / 2, 8, math.max(8, Area.Y - Height - 8))
 			local Field = UserInputService:GetFocusedTextBox()
-			if UserInputService.OnScreenKeyboardVisible and Field and Field:IsDescendantOf(MainWindow) then
-				local Bottom = Field.AbsolutePosition.Y - MainWindow.AbsolutePosition.Y + Field.AbsoluteSize.Y
-				Top = math.min(Top, Area.Y - UserInputService.OnScreenKeyboardSize.Y - Bottom - 8)
+			if Search.Open or Search.Moving then
+				-- Keep the pressed row under the finger if the keyboard dismisses
+				-- before Activated fires. Restore the window once the bar closes.
+				if Search.Open and UserInputService.OnScreenKeyboardVisible and Field then
+					local Available = Area.Y - UserInputService.OnScreenKeyboardSize.Y
+					SearchTop = math.max(4, math.min(SearchTop or Top, Available - math.min(Height, 184) - 8))
+				end
+				Top = SearchTop or Top
+			else
+				SearchTop = nil
+				if UserInputService.OnScreenKeyboardVisible and Field and Field:IsDescendantOf(MainWindow) then
+					local Bottom = Field.AbsolutePosition.Y - MainWindow.AbsolutePosition.Y + Field.AbsoluteSize.Y
+					Top = math.min(Top, Area.Y - UserInputService.OnScreenKeyboardSize.Y - Bottom - 8)
+				end
 			end
 			MainWindow.Position = UDim2.fromOffset(math.floor(Left), math.floor(Top))
 		end
 
+		Search.PlaceMobile = PlaceMobile
+
 		FitMobile = function(Animate)
+			SearchTop = nil
 			local Area = Orion.AbsoluteSize
 			Width = math.clamp(Area.X - 16, 1, 615)
 			Height = math.clamp(Area.Y - 16, 1, 344)
@@ -1328,6 +1961,7 @@ function OrionLib:MakeWindow(WindowConfig)
 		SiaCall("window", Minimized and "restore" or "minimise")
 		EndTouch()
 		Minimized = not Minimized
+		Search.Minimize(Minimized)
 		if FitMobile then FitMobile(true) end
 		if not Minimized then
 			if not TouchEnabled then
@@ -1444,7 +2078,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			Container.CanvasSize = UDim2.new(0, 0, 0, Container.UIListLayout.AbsoluteContentSize.Y + 30)
 		end)
 
-		RegisterTab(Container, TabFrame, SiaTab)
+		local TabEntry = RegisterTab(Container, TabFrame, SiaTab, TabConfig)
 
 		local function FitTitle(Label, Right)
 			if not TouchEnabled then return end
@@ -1452,7 +2086,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			Label.Size = UDim2.new(1, -12 - Right, Label.Size.Y.Scale, Label.Size.Y.Offset)
 		end
 
-		local function GetElements(ItemParent, SiaSection)
+		local function GetElements(ItemParent, SiaSection, Location)
 			local ElementFunction = {}
 			function ElementFunction:AddLabel(Text)
 				local LabelFrame = AddThemeObject(SetChildren(SetProps(MakeElement("RoundFrame", Color3.fromRGB(255, 255, 255), 0, 5), {
@@ -1469,6 +2103,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					AddThemeObject(MakeElement("Stroke"), "Stroke")
 				}), "Second")
 
+				Search.Index("Label", LabelFrame, LabelFrame.Content, Location)
 				FitTitle(LabelFrame.Content, 8)
 				local LabelFunction = {}
 				function LabelFunction:Set(ToChange)
@@ -1501,6 +2136,10 @@ function OrionLib:MakeWindow(WindowConfig)
 					AddThemeObject(MakeElement("Stroke"), "Stroke")
 				}), "Second")
 
+				local Note = Search.Index("Paragraph", ParagraphFrame, ParagraphFrame.Title, Location)
+				AddConnection(ParagraphFrame.Content:GetPropertyChangedSignal("Text"), function()
+					Note.Describe(ParagraphFrame.Content.Text)
+				end)
 				FitTitle(ParagraphFrame.Title, 8)
 				if TouchEnabled then
 					ParagraphFrame.Content.AutomaticSize = Enum.AutomaticSize.Y
@@ -1557,6 +2196,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
+				Search.Index("Button", ButtonFrame, ButtonFrame.Content, Location, nil, ButtonConfig)
 				FitTitle(ButtonFrame.Content, 38)
 				AddConnection(Click.MouseEnter, function()
 					TweenService:Create(ButtonFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(OrionLib.Themes[OrionLib.SelectedTheme].Second.R * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.G * 255 + 3, OrionLib.Themes[OrionLib.SelectedTheme].Second.B * 255 + 3)}):Play()
@@ -1634,6 +2274,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
+				Search.Index("Toggle", ToggleFrame, ToggleFrame.Content, Location, nil, ToggleConfig)
 				FitTitle(ToggleFrame.Content, 44)
 				function Toggle:Set(Value)
 					Toggle.Value = Value
@@ -1734,6 +2375,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					SliderBar
 				}), "Second")
 
+				Search.Index("Slider", SliderFrame, SliderFrame.Content, Location, nil, SliderConfig)
 				FitTitle(SliderFrame.Content, 8)
 				local Hit, WasScrolling = SliderBar
 				if TouchEnabled then
@@ -1871,6 +2513,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					MakeElement("Corner")
 				}), "Second")
 
+				local DropEntry = Search.Index("Dropdown", DropdownFrame, DropdownFrame.F.Content, Location, nil, DropdownConfig)
 				if TouchEnabled then
 					DropdownFrame.F.Content.Size = UDim2.new(0.5, -12, 1, 0)
 					DropdownFrame.F.Selected.Size = UDim2.new(0.5, -44, 1, 0)
@@ -1929,6 +2572,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					end
 					AddNew(Options)
 					Dropdown.Options = NewOptions
+					DropEntry.Describe(table.concat(NewOptions, " "))
 					AddOptions(Dropdown.Options)
 				end  
 
@@ -2019,6 +2663,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
+				Search.Index("Keybind", BindFrame, BindFrame.Content, Location, nil, BindConfig)
 				AddConnection(BindBox.Value:GetPropertyChangedSignal("Text"), function()
 					FitTitle(BindFrame.Content, BindBox.Value.TextBounds.X + 34)
 					TweenService:Create(BindBox, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Size = UDim2.new(0, BindBox.Value.TextBounds.X + 16, 0, 24)}):Play()
@@ -2055,7 +2700,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 
 				AddConnection(UserInputService.InputBegan, function(Input)
-					if UserInputService:GetFocusedTextBox() then return end
+					if Search.Open or Search.Moving or UserInputService:GetFocusedTextBox() then return end
 					if IsBound(Input) and not Bind.Binding then
 						SiaUsed(Sia, "press")
 						if BindConfig.Hold then
@@ -2171,6 +2816,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					Click
 				}), "Second")
 
+				Search.Index("Textbox", TextboxFrame, TextboxFrame.Content, Location, nil, TextboxConfig)
 				if TouchEnabled then
 					TextboxActual.ClipsDescendants = true
 					TextboxFrame.Content.TextTruncate = Enum.TextTruncate.AtEnd
@@ -2326,6 +2972,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					AddThemeObject(MakeElement("Stroke"), "Stroke"),
 				}), "Second")
 
+				Search.Index("Colorpicker", ColorpickerFrame, ColorpickerFrame.F.Content, Location, nil, ColorpickerConfig)
 				FitTitle(ColorpickerFrame.F.Content, 44)
 				AddConnection(ClickSignal(Click), function()
 					EndTouch()
@@ -2388,49 +3035,65 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 				return Colorpicker
 			end  
-			return ElementFunction   
-		end	
 
-		local ElementFunction = {}
+			function ElementFunction:AddSection(SectionConfig)
+				SectionConfig = SectionConfig or {}
+				SectionConfig.Name = SectionConfig.Name or "Section"
 
-		function ElementFunction:AddSection(SectionConfig)
-			SectionConfig = SectionConfig or {}
-			SectionConfig.Name = SectionConfig.Name or "Section"
-
-			local SectionFrame = SetChildren(SetProps(MakeElement("TFrame"), {
-				Size = UDim2.new(1, 0, 0, 26),
-				Parent = Container
-			}), {
-				AddThemeObject(SetProps(MakeElement("Label", SectionConfig.Name, 14), {
-					Size = UDim2.new(1, -12, 0, 16),
-					Position = UDim2.new(0, 0, 0, 3),
-					Font = Enum.Font.GothamSemibold
-				}), "TextDark"),
-				SetChildren(SetProps(MakeElement("TFrame"), {
-					AnchorPoint = Vector2.new(0, 0),
-					Size = UDim2.new(1, 0, 1, -24),
-					Position = UDim2.new(0, 0, 0, 23),
-					Name = "Holder"
+				local SectionFrame = SetChildren(SetProps(MakeElement("TFrame"), {
+					Size = UDim2.new(1, 0, 0, 26),
+					Parent = ItemParent
 				}), {
-					MakeElement("List", 0, 6)
-				}),
-			})
+					AddThemeObject(SetProps(MakeElement("Label", SectionConfig.Name, 14), {
+						Size = UDim2.new(1, -12, 0, 16),
+						Position = UDim2.new(0, 0, 0, 3),
+						Font = Enum.Font.GothamSemibold
+					}), "TextDark"),
+					SetChildren(SetProps(MakeElement("TFrame"), {
+						AnchorPoint = Vector2.new(0, 0),
+						Size = UDim2.new(1, 0, 1, -24),
+						Position = UDim2.new(0, 0, 0, 23),
+						Name = "Holder"
+					}), {
+						MakeElement("List", 0, 6)
+					}),
+				})
 
-			AddConnection(SectionFrame.Holder.UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
-				SectionFrame.Size = UDim2.new(1, 0, 0, SectionFrame.Holder.UIListLayout.AbsoluteContentSize.Y + 31)
-				SectionFrame.Holder.Size = UDim2.new(1, 0, 0, SectionFrame.Holder.UIListLayout.AbsoluteContentSize.Y)
-			end)
-
-			local SectionFunction = {}
-			for i, v in next, GetElements(SectionFrame.Holder, SectionConfig.Name) do
-				SectionFunction[i] = v 
+				local Holder = SectionFrame.Holder
+				local Entry = Search.Index("Section", SectionFrame, SectionConfig.Name, Location, nil, SectionConfig)
+				local Collapsed, Header = false, nil
+				local function Resize()
+					local Height = Holder.UIListLayout.AbsoluteContentSize.Y
+					Holder.Size = UDim2.new(1, 0, 0, Height)
+					SectionFrame.Size = UDim2.new(1, 0, 0, Collapsed and 26 or Height + 31)
+				end
+				local function SetCollapsed(Value)
+					Collapsed = Value == true
+					Holder.Visible = not Collapsed
+					if Header then Header.Text = Collapsed and "+" or "−" end
+					Resize()
+				end
+				AddConnection(Holder.UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"), Resize)
+				if SectionConfig.Collapsible or SectionConfig.Collapsed then
+					Header = SetProps(MakeElement("Button"), {
+						Name = "SectionToggle", Parent = SectionFrame, Size = UDim2.new(1, 0, 0, 23),
+						TextXAlignment = Enum.TextXAlignment.Right, TextSize = 16, Font = Enum.Font.GothamSemibold,
+						TextColor3 = OrionLib.Themes[OrionLib.SelectedTheme].TextDark
+					})
+					AddConnection(ClickSignal(Header), function() SetCollapsed(not Collapsed) end)
+					SetCollapsed(SectionConfig.Collapsed)
+				end
+				Entry.Expand = function()
+					if Collapsed or not Holder.Visible then SetCollapsed(false) end
+				end
+				local Child = GetElements(Holder, SectionConfig.Name, Entry)
+				function Child:SetCollapsed(Value) SetCollapsed(Value) end
+				return Child
 			end
-			return SectionFunction
-		end	
-
-		for i, v in next, GetElements(Container) do
-			ElementFunction[i] = v 
+			return ElementFunction
 		end
+
+		local ElementFunction = GetElements(Container, nil, TabEntry)
 
 		if TabConfig.PremiumOnly then
 			for i, v in next, ElementFunction do

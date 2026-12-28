@@ -2,7 +2,7 @@
 
 The [classic-mobile branch](https://github.com/alfhans988/Orion/tree/classic-mobile) keeps Orion’s original dark-gray window and sidebar. Touch support turns on automatically when the library loads on a touch-enabled device.
 
-[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [Mobile controls](#mobile-controls)
+[View the source](https://github.com/alfhans988/Orion/blob/classic-mobile/source) · [Raw source](https://raw.githubusercontent.com/alfhans988/Orion/classic-mobile/source) · [Mobile controls](#mobile-controls) · [Search](#universal-search)
 
 ## Booting the Library
 
@@ -64,6 +64,21 @@ The window uses its original 615 × 344 size when it fits. On smaller screens it
 | Enter text | Tap the row to focus the field. The window shifts to keep it above the on-screen keyboard. Press Return or tap away to submit. |
 | Run a shortcut | Tap the keybind row once, or press and hold it when `Hold = true`. A touch leaves the assigned key unchanged. |
 
+## Universal search
+
+Tap the magnifying glass beside the minimize button or press **Ctrl + K**. Type part of a name, a control type, or words from different levels of a path. For example, `display color` can find `Options → Display → Text color`. Exact names appear first. Search also recognizes common typos and aliases such as `switch` for a toggle.
+
+Select a result to open its tab, expand its parent sections, and scroll to the highlighted control. A search for a dropdown option takes you to the dropdown and keeps its current selection. Each control appears once. The path distinguishes controls that share a name.
+
+| Action | How to do it |
+| --- | --- |
+| Browse matches | Swipe, scroll, or use **↑** and **↓**. |
+| Go to a match | Tap or click the row, or press **Enter**. |
+| Clear the query | Tap **×** while the search field contains text. |
+| Close search | Tap the magnifying glass again, tap **×** in an empty field, or press **Esc**. |
+
+Orion indexes each window as you build it. You can add `Keywords` as a string or a list of strings to tab, section, and control configuration tables. Search uses names, keywords, paragraph text, and dropdown options. Textbox input and profile values stay out of the index.
+
 ## Usage Analytics
 
 Orion disables usage analytics in Studio. In other supported environments it can load the SIA analytics client. See the [Sirius privacy information](https://sirius.menu/privacy). If your runtime provides `getgenv`, you can disable analytics before loading Orion.
@@ -118,6 +133,8 @@ local Section = Tab:AddSection({Name = "Preferences"})
 ```
 
 Use `Section` in place of `Tab` in any control example to group it under the section heading.
+
+To nest a section, call `Section:AddSection(...)`. Set `Collapsible = true` to make its heading interactive or `Collapsed = true` to start it closed. Call `Section:SetCollapsed(true)` or `Section:SetCollapsed(false)` to close or open it from code. By default, sections stay expanded and look the same as before.
 
 ## Notifying the user
 
