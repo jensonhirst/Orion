@@ -843,7 +843,7 @@ end
 
 -- Only the contents of this viewport move. All tabs retain their own controls,
 -- layout and scrolling frame, including while the profile is on screen.
-local function MakePages(Window, Sidebar, Button, SidebarWidth)
+local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth)
 	local Viewport = SetProps(MakeElement("TFrame"), {
 		Name = "ContentViewport", Parent = Window, ClipsDescendants = true,
 		Size = UDim2.new(1, -SidebarWidth, 1, -50),
@@ -857,9 +857,12 @@ local function MakePages(Window, Sidebar, Button, SidebarWidth)
 		Name = "InputShield", Parent = Viewport, Size = UDim2.fromScale(1, 1),
 		Visible = false, Active = true, Selectable = false, ZIndex = 2
 	})
-	local Profile, SetLive = MakeProfile(Layer)
-	local ActiveTab, SavedTab, SavedScroll
-	local Showing, Desired, Busy, Disposed = false, false, false, false
+	local ProfileFrame, SetLive = MakeProfile(Layer)
+	local Profile = {Frame = ProfileFrame}
+	-- LastTab is the return destination. Only Showing owns a sidebar highlight.
+	local Showing, Desired, LastTab
+	local Busy, Disposed = false, false
+	local HighlightInfo = TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 	local Leave = TweenService:Create(Layer, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 		Position = UDim2.fromOffset(0, -28), GroupTransparency = 1
 	})
@@ -867,8 +870,28 @@ local function MakePages(Window, Sidebar, Button, SidebarWidth)
 		Position = UDim2.fromOffset(0, 0), GroupTransparency = 0
 	})
 
+	local function Highlight(Page, Selected, Instant)
+		if Page == Profile then
+			local Theme = OrionLib.Themes[OrionLib.SelectedTheme]
+			TweenService:Create(ProfileRing, HighlightInfo, {
+				Color = Selected and Theme.Text or Theme.Stroke
+			}):Play()
+			return
+		end
+		local Tab = Page.Tab
+		local Alpha = Selected and 0 or 0.4
+		Tab.Title.Font = Selected and Enum.Font.GothamBlack or Enum.Font.GothamSemibold
+		if Instant then
+			Tab.Ico.ImageTransparency = Alpha
+			Tab.Title.TextTransparency = Alpha
+		else
+			TweenService:Create(Tab.Ico, HighlightInfo, {ImageTransparency = Alpha}):Play()
+			TweenService:Create(Tab.Title, HighlightInfo, {TextTransparency = Alpha}):Play()
+		end
+	end
+
 	local function UpdateLive()
-		SetLive(not Disposed and Showing and Window.Visible and Sidebar.Visible)
+		SetLive(not Disposed and Showing == Profile and Window.Visible and Sidebar.Visible)
 	end
 
 	-- Repeated presses change only the desired destination. Never start a second
@@ -880,28 +903,34 @@ local function MakePages(Window, Sidebar, Button, SidebarWidth)
 		EndTouch()
 		local Focus = UserInputService:GetFocusedTextBox()
 		if Focus and Focus:IsDescendantOf(Layer) then Focus:ReleaseFocus() end
-		local Current = Showing and Profile or ActiveTab
-		if Current then
-			pcall(function() Current:ResetScrollVelocity() end)
-			if not Showing then
-				SavedTab, SavedScroll = Current, Current.CanvasPosition
-			end
+		if Showing then
+			local Frame = Showing.Frame
+			pcall(function() Frame:ResetScrollVelocity() end)
+			Showing.Scroll = Frame.CanvasPosition
 		end
 		Leave:Play()
 	end
 
 	AddConnection(Leave.Completed, function(State)
 		if Disposed or State ~= Enum.PlaybackState.Completed then return end
-		-- Swap pages only at full transparency. The profile comes up from below,
-		-- and the original tab comes back down from where it left.
-		Showing = Desired
-		if ActiveTab then ActiveTab.Visible = not Showing end
-		Profile.Visible = Showing
-		if Showing then
-			Layer.Position = UDim2.fromOffset(0, 28)
-		elseif SavedTab then
-			SavedTab.CanvasPosition = SavedScroll
-			SavedTab, SavedScroll = nil, nil
+		-- Swap content and selection together at full transparency. New pages
+		-- rise from below. Returning from the profile brings the tab back down.
+		local Previous = Showing
+		if Previous ~= Desired then
+			if Previous then
+				Previous.Frame.Visible = false
+				Highlight(Previous, false)
+			end
+			Showing = Desired
+			if Showing then
+				Showing.Frame.Visible = true
+				Highlight(Showing, true)
+			end
+			if Previous ~= Profile then Layer.Position = UDim2.fromOffset(0, 28) end
+		end
+		if Showing and Showing.Scroll then
+			Showing.Frame.CanvasPosition = Showing.Scroll
+			Showing.Scroll = nil
 		end
 		Enter:Play()
 		UpdateLive()
@@ -909,12 +938,16 @@ local function MakePages(Window, Sidebar, Button, SidebarWidth)
 	AddConnection(Enter.Completed, function(State)
 		if Disposed or State ~= Enum.PlaybackState.Completed then return end
 		Busy = false
-		Shield.Visible = false
+		Shield.Visible = Desired ~= Showing
 		Transition()
 	end)
 	AddConnection(ClickSignal(Button), function()
 		if Disposed or not Window.Visible or not Sidebar.Visible then return end
-		Desired = not Desired
+		if Desired == Profile then
+			Desired = LastTab
+		else
+			Desired = Profile
+		end
 		Transition()
 	end)
 	AddConnection(Window:GetPropertyChangedSignal("Visible"), UpdateLive)
@@ -926,22 +959,29 @@ local function MakePages(Window, Sidebar, Button, SidebarWidth)
 		Enter:Cancel()
 	end)
 
-	local function SelectPage(Page, Initial)
-		if Disposed or (Busy and not Initial) then return false end
-		if ActiveTab and ActiveTab ~= Page then ActiveTab.Visible = false end
-		ActiveTab = Page
-		Page.Visible = not Showing
-		if Showing and not Initial then
-			Desired = false
-			Transition()
+	local function RegisterTab(Frame, Tab, SiaTab)
+		local Page = {Frame = Frame, Tab = Tab}
+		if not LastTab then
+			LastTab = Page
+			if not Desired then Desired = Page end
+			if not Showing and not Busy then
+				Showing = Page
+				Frame.Visible = true
+				Highlight(Page, true, true)
+			end
 		end
-		return true
+		AddConnection(ClickSignal(Tab), function()
+			if Disposed or Desired == Page or not Window.Visible or not Sidebar.Visible then return end
+			LastTab, Desired = Page, Page
+			Transition()
+			siaCurrentTab = SiaTab
+			SiaCall("tab", SiaTab)
+		end)
 	end
-	return Viewport, Layer, SelectPage
+	return Viewport, Layer, RegisterTab
 end
 
 function OrionLib:MakeWindow(WindowConfig)
-	local FirstTab = true
 	local Minimized = false
 	local Loaded = false
 	local UIHidden = false
@@ -1010,6 +1050,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	})
 
 	-- Hit area over the existing 32 px picture, centered in the same footer.
+	local ProfileRing = AddThemeObject(MakeElement("Stroke"), "Stroke")
 	local ProfileButton = SetProps(MakeElement("Button"), {
 		Name = "ProfileButton", Active = true, ZIndex = 3,
 		Size = UDim2.fromOffset(44, 44), AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1058,7 +1099,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				Size = UDim2.new(0, 32, 0, 32),
 				Position = UDim2.new(0, 10, 0.5, 0)
 			}), {
-				AddThemeObject(MakeElement("Stroke"), "Stroke"),
+				ProfileRing,
 				MakeElement("Corner", 1)
 			}),
 			ProfileButton,
@@ -1134,7 +1175,7 @@ function OrionLib:MakeWindow(WindowConfig)
 	end	
 
 	local SidebarWidth = 150
-	local Viewport, Layer, SelectPage = MakePages(MainWindow, WindowStuff, ProfileButton, SidebarWidth)
+	local Viewport, Layer, RegisterTab = MakePages(MainWindow, WindowStuff, ProfileButton, ProfileRing, SidebarWidth)
 	local FitMobile, PlaceMobile
 	if TouchEnabled then
 		-- Use the original dimensions when they fit. Keep the text at its native size.
@@ -1403,30 +1444,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			Container.CanvasSize = UDim2.new(0, 0, 0, Container.UIListLayout.AbsoluteContentSize.Y + 30)
 		end)
 
-		if FirstTab then
-			FirstTab = false
-			TabFrame.Ico.ImageTransparency = 0
-			TabFrame.Title.TextTransparency = 0
-			TabFrame.Title.Font = Enum.Font.GothamBlack
-			SelectPage(Container, true)
-		end    
-
-		AddConnection(ClickSignal(TabFrame), function()
-			if not SelectPage(Container) then return end
-			EndTouch()
-			siaCurrentTab = SiaTab
-			SiaCall("tab", SiaTab)
-			for _, Tab in next, TabHolder:GetChildren() do
-				if Tab:IsA("TextButton") then
-					Tab.Title.Font = Enum.Font.GothamSemibold
-					TweenService:Create(Tab.Ico, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0.4}):Play()
-					TweenService:Create(Tab.Title, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0.4}):Play()
-				end    
-			end
-			TweenService:Create(TabFrame.Ico, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {ImageTransparency = 0}):Play()
-			TweenService:Create(TabFrame.Title, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {TextTransparency = 0}):Play()
-			TabFrame.Title.Font = Enum.Font.GothamBlack
-		end)
+		RegisterTab(Container, TabFrame, SiaTab)
 
 		local function FitTitle(Label, Right)
 			if not TouchEnabled then return end
