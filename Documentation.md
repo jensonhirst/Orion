@@ -66,6 +66,14 @@ Windows start at 615 × 344 when space allows. Orion fits each window inside the
 | Enter text | Tap the row to focus the field. The window shifts to keep it above the on-screen keyboard. Press Return or tap away to submit. |
 | Run a shortcut | Tap the keybind row once, or press and hold it when `Hold = true`. A touch leaves the assigned key unchanged. |
 
+## Profile avatar
+
+Click or tap your **picture in the bottom-left corner**, or search for **Avatar**. Every window includes a 3D preview beside your account details on wide screens and above them on narrow screens. Tap the picture again to return to the previous tab.
+
+Drag the avatar to rotate it. Pinch or use the mouse wheel to zoom. Double-tap or double-click to reset the view. The four corners button opens fullscreen. Start a swipe outside the preview to scroll through the profile.
+
+The preview follows your current in-game character. It refreshes when you respawn or change clothing, accessories, body colors or body shape. Changes made in the Roblox avatar editor appear once the experience applies them to your character. Equipped tools stay out of the preview.
+
 ## Smooth scrolling
 
 Use the mouse wheel or swipe to scroll a tab, the sidebar, your profile, search results, or an open dropdown. The wheel eases to a stop. Touch keeps its native momentum, and you can grab the list to stop it.
