@@ -64,6 +64,12 @@ The window uses its original 615 × 344 size when it fits. On smaller screens it
 | Enter text | Tap the row to focus the field. The window shifts to keep it above the on-screen keyboard. Press Return or tap away to submit. |
 | Run a shortcut | Tap the keybind row once, or press and hold it when `Hold = true`. A touch leaves the assigned key unchanged. |
 
+## Smooth scrolling
+
+Use the mouse wheel or swipe to scroll a tab, the sidebar, your profile, search results, or an open dropdown. The wheel eases to a stop. Touch keeps its native momentum, and you can grab the list to stop it.
+
+Rows fade near the top and bottom to show where more content is available. The center keeps its original appearance. At the start or end, the fade clears on that side so you can read the first or last row. Short lists stay fully visible.
+
 ## Universal search
 
 Tap the magnifying glass beside the minimize button or press **Ctrl + K**. Type part of a name, a control type, or words from different levels of a path. For example, `display color` can find `Options → Display → Text color`. Exact names appear first. Search also recognizes common typos and aliases such as `switch` for a toggle.

@@ -498,6 +498,210 @@ CreateElement("Button", function()
 	return Button
 end)
 
+-- Roblox owns hit testing, touch inertia and the scrollbars. Ease native wheel
+-- steps and requested jumps on a single render connection, only while moving.
+local ScrollMotion = {}
+local ScrollStates, Moving = {}, {}
+local RenderConnection
+
+local function ScrollBounds(Frame)
+	local Height = Frame.AbsoluteWindowSize.Y
+	return math.max(0, Frame.AbsoluteCanvasSize.Y - Height), Height
+end
+
+local function FadeDepth(Height)
+	return math.min(32, Height * 0.16)
+end
+
+local function FadeStrength(Distance, Depth)
+	local T = math.clamp(Distance / Depth, 0, 1)
+	return T * T * (3 - 2 * T)
+end
+
+-- A vertical alpha mask on the composited viewport covers every pixel of
+-- nested controls, including text and strokes. Their own opacity never changes.
+local function FadeEdges(State)
+	local Frame, Mask = State.Frame, State.Mask
+	if not Frame.Visible or not Frame.Parent then return end
+	local Limit, Height = ScrollBounds(Frame)
+	if Height < 2 or Limit <= 0 then
+		Mask.Enabled = false
+		return
+	end
+	local Depth = FadeDepth(Height)
+	local Y = Frame.CanvasPosition.Y
+	local Top, Bottom = FadeStrength(Y, Depth), FadeStrength(Limit - Y, Depth)
+	local Span = Depth / Height
+	-- In the middle of the list the mask is constant. Reuse it as the rows move.
+	if Mask.Enabled and State.Span == Span and State.Top == Top and State.Bottom == Bottom then return end
+	State.Span, State.Top, State.Bottom = Span, Top, Bottom
+	local Key = NumberSequenceKeypoint.new
+	Mask.Transparency = NumberSequence.new({
+		Key(0, Top), Key(Span * 0.45, Top * 0.4), Key(Span, 0),
+		Key(1 - Span, 0), Key(1 - Span * 0.45, Bottom * 0.4), Key(1, Bottom)
+	})
+	Mask.Enabled = true
+end
+
+local function WriteScroll(State, Y)
+	local Frame = State.Frame
+	State.Position = Y
+	State.Writing = true
+	Frame.CanvasPosition = Vector2.new(Frame.CanvasPosition.X, Y)
+	State.Output = Frame.CanvasPosition.Y
+	State.Writing = false
+	FadeEdges(State)
+end
+
+function ScrollMotion.Stop(Frame)
+	local State = ScrollStates[Frame]
+	if not State then return end
+	Moving[Frame] = nil
+	State.Goal, State.Velocity, State.Wheel = nil, 0, false
+	State.Position = Frame.CanvasPosition.Y
+	State.Output = State.Position
+	if RenderConnection and not next(Moving) then
+		RenderConnection:Disconnect()
+		RenderConnection = nil
+	end
+end
+
+function ScrollMotion.StopUnder(Parent)
+	for Frame in pairs(Moving) do
+		if Frame == Parent or Frame:IsDescendantOf(Parent) then ScrollMotion.Stop(Frame) end
+	end
+end
+
+local function StepScroll(Delta)
+	local Rate = 26
+	local Decay = math.exp(-Rate * Delta)
+	for Frame, State in pairs(Moving) do
+		if not Frame.Parent or not Frame.Visible or not Frame.ScrollingEnabled or not OrionLib:IsRunning() then
+			ScrollMotion.Stop(Frame)
+		else
+			-- Exact critically damped spring. Carry velocity between impulses and
+			-- never cross the requested point, even on long frames.
+			local Limit = ScrollBounds(Frame)
+			local Goal = math.clamp(State.Goal, 0, Limit)
+			local Distance = State.Position - Goal
+			local Slope = State.Velocity + Rate * Distance
+			local Next = (Distance + Slope * Delta) * Decay
+			if math.abs(Next) < 0.15 or Next * Distance <= 0 then
+				WriteScroll(State, Goal)
+				ScrollMotion.Stop(Frame)
+			else
+				State.Velocity = (State.Velocity - Rate * Slope * Delta) * Decay
+				WriteScroll(State, math.clamp(Goal + Next, 0, Limit))
+			end
+		end
+	end
+end
+
+function ScrollMotion.Target(Frame)
+	local State = ScrollStates[Frame]
+	return State and State.Goal or Frame.CanvasPosition.Y
+end
+
+function ScrollMotion.To(Frame, Y, Wheel)
+	local State = ScrollStates[Frame]
+	if not State or not Frame.ScrollingEnabled then return end
+	local Limit = ScrollBounds(Frame)
+	local Goal = math.clamp(Y, 0, Limit)
+	if Wheel and not State.Wheel then State.Velocity = 0 end
+	State.Wheel = Wheel
+	if (Goal - State.Position) * State.Velocity < 0 then State.Velocity = 0 end
+	if math.abs(Goal - State.Position) < 0.15 then
+		WriteScroll(State, Goal)
+		ScrollMotion.Stop(Frame)
+		return
+	end
+	State.Goal = Goal
+	Moving[Frame] = State
+	if not RenderConnection then RenderConnection = RunService.RenderStepped:Connect(StepScroll) end
+end
+
+function ScrollMotion.Set(Frame, Y)
+	local State = ScrollStates[Frame]
+	ScrollMotion.Stop(Frame)
+	WriteScroll(State, Y)
+	State.Position = State.Output
+end
+
+function ScrollMotion.Attach(Frame, Layer)
+	Frame.ElasticBehavior = Enum.ElasticBehavior.Never
+	Frame.ScrollingDirection = Enum.ScrollingDirection.Y
+	Frame.Active = true
+	-- Tabs and the profile share their existing transition layer. Auxiliary
+	-- lists get one tightly cropped surface each, never one per row.
+	if not Layer then
+		Layer = Create("CanvasGroup", {
+			Name = "ScrollViewport", Parent = Frame.Parent, Position = Frame.Position,
+			Size = Frame.Size, BorderSizePixel = 0, BackgroundTransparency = 1
+		})
+		Frame.Parent = Layer
+		Frame.Position = UDim2.fromOffset(0, 0)
+		Frame.Size = UDim2.fromScale(1, 1)
+	end
+	local Mask = Layer:FindFirstChild("ScrollFade") or Create("UIGradient", {
+		Name = "ScrollFade", Parent = Layer, Rotation = 90, Enabled = false
+	})
+	local Y = Frame.CanvasPosition.Y
+	local State = {Frame = Frame, Mask = Mask, Output = Y, Position = Y, Velocity = 0}
+	ScrollStates[Frame] = State
+	local WheelUntil = 0
+
+	local function Refresh()
+		State.Span = nil
+		if not Frame.Visible or not Frame.ScrollingEnabled then ScrollMotion.StopUnder(Frame) end
+		FadeEdges(State)
+	end
+	local function Changed()
+		if State.Writing then return end
+		local NewY = Frame.CanvasPosition.Y
+		if NewY == State.Output then return end
+		local Limit = ScrollBounds(Frame)
+		local Input = UserInputService:GetLastInputType()
+		local Wheel = Input == Enum.UserInputType.MouseWheel or (Input == Enum.UserInputType.MouseMovement and os.clock() < WheelUntil)
+		if Wheel and Frame.Visible and Frame.ScrollingEnabled
+			and State.Output <= Limit and Limit > 0 then
+			-- Let Roblox route each wheel step to the correct nested list. Fold
+			-- its native delta into the goal, then render only the eased position.
+			local Step = NewY - State.Output
+			local Base = State.Wheel and State.Goal or State.Output
+			if (Base - State.Output) * Step < 0 then
+				Base, State.Velocity = State.Output, 0
+			end
+			WriteScroll(State, State.Position)
+			ScrollMotion.To(Frame, Base + Step, true)
+		else
+			-- Follow fingers and scrollbar drags one-to-one, including native
+			-- touch deceleration. A direct gesture takes over immediately.
+			ScrollMotion.Stop(Frame)
+			FadeEdges(State)
+		end
+	end
+	AddConnection(Frame:GetPropertyChangedSignal("CanvasPosition"), Changed)
+	for _, Key in ipairs({"Visible", "AbsoluteWindowSize", "AbsoluteCanvasSize", "ScrollingEnabled"}) do
+		AddConnection(Frame:GetPropertyChangedSignal(Key), Refresh)
+	end
+	AddConnection(Frame.InputChanged, function(Input)
+		-- A trackpad can report movement between a wheel event and the
+		-- corresponding canvas change. Keep this hint local to the hovered list.
+		if Input.UserInputType == Enum.UserInputType.MouseWheel then WheelUntil = os.clock() + 0.06 end
+	end)
+	AddConnection(Frame.InputBegan, function(Input)
+		if Input.UserInputType == Touch or Input.UserInputType == Enum.UserInputType.MouseButton1 then
+			WheelUntil = 0
+			ScrollMotion.Stop(Frame)
+		end
+	end)
+	AddConnection(Frame.Destroying, function()
+		ScrollMotion.Stop(Frame)
+		ScrollStates[Frame] = nil
+	end)
+	Refresh()
+end
+
 CreateElement("ScrollFrame", function(Color, Width)
 	local ScrollFrame = Create("ScrollingFrame", {
 		BackgroundTransparency = 1,
@@ -838,7 +1042,7 @@ local function SearchNavigator(Search, Window, Tabs)
 	local function Stop()
 		Version = Version + 1
 		if Scroll then
-			Scroll:Cancel()
+			ScrollMotion.Stop(Scroll)
 			Scroll = nil
 		end
 		if Marker then
@@ -851,15 +1055,12 @@ local function SearchNavigator(Search, Window, Tabs)
 		local Height = Frame.AbsoluteSize.Y
 		local Offset = Target.AbsolutePosition.Y - Frame.AbsolutePosition.Y
 		local Size = Target.AbsoluteSize.Y
-		if not Center and Offset >= 0 and Offset + Size <= Height then return end
-		local Top = Offset + Frame.CanvasPosition.Y - math.max(10, (Height - Size) / 2)
-		local Limit = math.max(0, Frame.CanvasSize.Y.Offset - Height)
-		local Goal = Vector2.new(0, math.clamp(Top, 0, Limit))
-		if math.abs(Goal.Y - Frame.CanvasPosition.Y) < 1 then return end
+		local Margin = FadeDepth(Height)
+		if not Center and Offset >= Margin and Offset + Size <= Height - Margin then return end
+		local Top = Offset + Frame.CanvasPosition.Y - math.max(Margin, (Height - Size) / 2)
 		pcall(function() Frame:ResetScrollVelocity() end)
-		local Move = TweenService:Create(Frame, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {CanvasPosition = Goal})
-		if Center then Scroll = Move end
-		Move:Play()
+		ScrollMotion.To(Frame, Top)
+		if Center then Scroll = Frame end
 	end
 	function Search.Expand(Entry)
 		if Entry.Parent then Search.Expand(Entry.Parent) end
@@ -904,6 +1105,7 @@ local function SearchResults(Search, Panel, Input, Choose)
 		Size = UDim2.new(1, -10, 1, -10), Active = true, ClipsDescendants = true,
 		ScrollingDirection = Enum.ScrollingDirection.Y, ElasticBehavior = Enum.ElasticBehavior.Never
 	})
+	ScrollMotion.Attach(List)
 	local Empty = SetProps(MakeElement("Label", "No results found", 14), {
 		Name = "Empty", Parent = Panel, Size = UDim2.fromScale(1, 1), Visible = false,
 		TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = Theme.TextDark
@@ -942,7 +1144,8 @@ local function SearchResults(Search, Panel, Input, Choose)
 	end
 
 	-- Recycle only the rows inside the viewport, even for very large libraries.
-	local function Draw()
+	local FirstVisible, LastVisible
+	local function Draw(Force)
 		if not Search.Open or Updating then return end
 		local Top = List.CanvasPosition.Y
 		local Low, High = 1, #Matches
@@ -951,19 +1154,26 @@ local function SearchResults(Search, Panel, Input, Choose)
 			local Entry = Matches[Mid]
 			if Entry.Y + Entry.Height <= Top then Low = Mid + 1 else High = Mid - 1 end
 		end
-		local Used = 0
 		local Bottom = Top + List.AbsoluteSize.Y
-		for I = Low, #Matches do
+		local Last = Low - 1
+		while Matches[Last + 1] and Matches[Last + 1].Y <= Bottom do Last = Last + 1 end
+		-- The frame moves existing rows automatically. Rebind them only when
+		-- the visible range, query, layout or keyboard selection changes.
+		if not Force and Low == FirstVisible and Last == LastVisible then return end
+		FirstVisible, LastVisible = Low, Last
+		local Used = 0
+		for I = Low, Last do
 			local Entry = Matches[I]
-			if Entry.Y > Bottom then break end
 			Used = Used + 1
 			local Item = Pool[Used] or Slot(Used)
 			local Row, Kind = Item.Row, Entry.Kind
 			Item.Entry, Item.Index = Entry, I
-			if Item.Icon then Item.Icon.Visible = false end
-			Item.Icon = Item.Icons[Kind] or SearchIcon(Item.Symbol, Kind, Theme.Text)
-			Item.Icons[Kind] = Item.Icon
-			Item.Icon.Visible = true
+			if Item.Kind ~= Kind then
+				if Item.Icon then Item.Icon.Visible = false end
+				Item.Icon = Item.Icons[Kind] or SearchIcon(Item.Symbol, Kind, Theme.Text)
+				Item.Icons[Kind], Item.Kind = Item.Icon, Kind
+				Item.Icon.Visible = true
+			end
 			Item.Title.Text = Entry.Name
 			Item.Path.Text = Entry.Subtitle
 			Item.Path.Size = UDim2.new(1, -52, 0, Entry.Height - 31)
@@ -991,7 +1201,7 @@ local function SearchResults(Search, Panel, Input, Choose)
 		end
 		List.CanvasSize = UDim2.fromOffset(0, Y)
 		Empty.Visible = #Matches == 0
-		Draw()
+		Draw(true)
 	end
 	local Find, Queued
 	local function Refresh(Reset)
@@ -1002,7 +1212,7 @@ local function SearchResults(Search, Panel, Input, Choose)
 		Selected = Old and table.find(Matches, Old) or 1
 		if Reset then
 			pcall(function() List:ResetScrollVelocity() end)
-			List.CanvasPosition = Vector2.new(0, 0)
+			ScrollMotion.Set(List, 0)
 		end
 		Updating = false
 		Layout()
@@ -1019,14 +1229,16 @@ local function SearchResults(Search, Panel, Input, Choose)
 		if #Matches == 0 then return end
 		Selected = math.clamp(Selected + Delta, 1, #Matches)
 		local Entry = Matches[Selected]
-		local Y = List.CanvasPosition.Y
-		if Entry.Y < Y then
-			Y = Entry.Y
-		elseif Entry.Y + Entry.Height > Y + List.AbsoluteSize.Y then
-			Y = math.min(Entry.Y, Entry.Y + Entry.Height - List.AbsoluteSize.Y)
+		local Y = ScrollMotion.Target(List)
+		local Height = List.AbsoluteWindowSize.Y
+		local Margin = math.min(FadeDepth(Height), math.max(0, (Height - Entry.Height) / 2))
+		if Entry.Y < Y + Margin then
+			Y = Entry.Y - Margin
+		elseif Entry.Y + Entry.Height > Y + Height - Margin then
+			Y = math.min(Entry.Y, Entry.Y + Entry.Height - Height + Margin)
 		end
-		List.CanvasPosition = Vector2.new(0, Y)
-		Draw()
+		ScrollMotion.To(List, Y)
+		Draw(true)
 	end
 	function Search.Confirm()
 		if Search.Open and Matches[Selected] then Choose(Matches[Selected]) end
@@ -1120,6 +1332,7 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 		if Dead or (Open and (Minimized or not Window.Visible)) then return end
 		Serial = Serial + 1
 		local Ticket = Serial
+		ScrollMotion.StopUnder(Window)
 		Search.Open, Search.Moving = Open, true
 		for _, Old in ipairs(Tweens) do Old:Cancel() end
 		table.clear(Tweens)
@@ -1180,6 +1393,7 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 		end
 	end)
 	function Search.Minimize(Value)
+		if Value then ScrollMotion.StopUnder(Window) end
 		Minimized = Value
 		Root.Visible = not Value
 		if Value then
@@ -1227,6 +1441,7 @@ local function MakeSearch(Window, WindowName, Drag, Tabs)
 	end
 	AddConnection(Window:GetPropertyChangedSignal("Visible"), function()
 		if not Window.Visible then
+			ScrollMotion.StopUnder(Window)
 			Search.Stop()
 			if Search.Open or Search.Moving then Change(false, nil, true) end
 		end
@@ -1249,6 +1464,7 @@ local function MakeProfile(Parent)
 		Size = UDim2.fromScale(1, 1), ScrollingDirection = Enum.ScrollingDirection.Y,
 		ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.Never
 	}), "Divider")
+	ScrollMotion.Attach(Panel, Parent)
 	local Sections, Fields = {}, {}
 	local function Label(Owner, Name, Text, Size, Font, Color)
 		return AddThemeObject(SetProps(MakeElement("Label", Text, Size), {
@@ -1513,6 +1729,7 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Sea
 		if Showing then
 			local Frame = Showing.Frame
 			pcall(function() Frame:ResetScrollVelocity() end)
+			ScrollMotion.StopUnder(Frame)
 			Showing.Scroll = Frame.CanvasPosition
 		end
 		Leave:Play()
@@ -1537,7 +1754,7 @@ local function MakePages(Window, Sidebar, Button, ProfileRing, SidebarWidth, Sea
 			if Previous ~= Profile then Layer.Position = UDim2.fromOffset(0, 28) end
 		end
 		if Showing and Showing.Scroll then
-			Showing.Frame.CanvasPosition = Showing.Scroll
+			ScrollMotion.Set(Showing.Frame, Showing.Scroll.Y)
 			Showing.Scroll = nil
 		end
 		Enter:Play()
@@ -1738,6 +1955,8 @@ function OrionLib:MakeWindow(WindowConfig)
 			}), "TextDark")
 		}),
 	}), "Second")
+
+	ScrollMotion.Attach(TabHolder)
 
 	local WindowName = AddThemeObject(SetProps(MakeElement("Label", WindowConfig.Name, 14), {
 		Size = UDim2.new(1, -30, 2, 0),
@@ -2074,6 +2293,7 @@ function OrionLib:MakeWindow(WindowConfig)
 			MakeElement("Padding", 15, 10, 10, 15)
 		}), "Divider")
 
+		ScrollMotion.Attach(Container, Layer)
 		AddConnection(Container.UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
 			Container.CanvasSize = UDim2.new(0, 0, 0, Container.UIListLayout.AbsoluteContentSize.Y + 30)
 		end)
@@ -2461,7 +2681,6 @@ function OrionLib:MakeWindow(WindowConfig)
 				local DropdownContainer = AddThemeObject(SetProps(SetChildren(MakeElement("ScrollFrame", Color3.fromRGB(40, 40, 40), 4), {
 					DropdownList
 				}), {
-					Parent = ItemParent,
 					Position = UDim2.new(0, 0, 0, 38),
 					Size = UDim2.new(1, 0, 1, -38),
 					ClipsDescendants = true
@@ -2513,6 +2732,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					MakeElement("Corner")
 				}), "Second")
 
+				ScrollMotion.Attach(DropdownContainer)
 				local DropEntry = Search.Index("Dropdown", DropdownFrame, DropdownFrame.F.Content, Location, nil, DropdownConfig)
 				if TouchEnabled then
 					DropdownFrame.F.Content.Size = UDim2.new(0.5, -12, 1, 0)
@@ -2600,6 +2820,7 @@ function OrionLib:MakeWindow(WindowConfig)
 				end
 
 				AddConnection(ClickSignal(Click), function()
+					ScrollMotion.Stop(DropdownContainer)
 					Dropdown.Toggled = not Dropdown.Toggled
 					DropdownFrame.F.Line.Visible = Dropdown.Toggled
 					TweenService:Create(DropdownFrame.F.Ico,TweenInfo.new(.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),{Rotation = Dropdown.Toggled and 180 or 0}):Play()
@@ -3068,6 +3289,7 @@ function OrionLib:MakeWindow(WindowConfig)
 					SectionFrame.Size = UDim2.new(1, 0, 0, Collapsed and 26 or Height + 31)
 				end
 				local function SetCollapsed(Value)
+					if Value then ScrollMotion.StopUnder(Holder) end
 					Collapsed = Value == true
 					Holder.Visible = not Collapsed
 					if Header then Header.Text = Collapsed and "+" or "−" end
